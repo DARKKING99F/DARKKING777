@@ -1,0 +1,186 @@
+-- Anti AFK UI (LocalScript)
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local VirtualUser = game:GetService("VirtualUser")
+
+local player = Players.LocalPlayer
+local parent = (gethui and gethui()) or player:WaitForChild("PlayerGui")
+
+local old = parent:FindFirstChild("AntiAFK_UI")
+if old then old:Destroy() end
+
+local ON_COLOR = Color3.fromRGB(46, 204, 113)
+local OFF_COLOR = Color3.fromRGB(231, 76, 60)
+local GRAY = Color3.fromRGB(170, 170, 185)
+
+local enabled, closing = false, false
+local startTime, blocked = 0, 0
+local connections = {}
+
+local function new(class, props, par)
+	local obj = Instance.new(class)
+	for k, v in pairs(props) do obj[k] = v end
+	obj.Parent = par
+	return obj
+end
+
+local function tween(obj, t, props, style, dir)
+	local tw = TweenService:Create(obj, TweenInfo.new(t, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
+	tw:Play()
+	return tw
+end
+
+local gui = new("ScreenGui", {Name = "AntiAFK_UI", ResetOnSpawn = false}, parent)
+
+local function makeSound(file, speed)
+	return new("Sound", {SoundId = "rbxasset://sounds/" .. file, PlaybackSpeed = speed, Volume = 0.8}, gui)
+end
+local onSound = makeSound("electronicpingshort.wav", 1.3)
+local offSound = makeSound("electronicpingshort.wav", 0.7)
+local clickSound = makeSound("clickfast.wav", 1)
+
+local main = new("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.65),
+	Size = UDim2.fromOffset(260, 165),
+	BackgroundColor3 = Color3.fromRGB(22, 22, 30),
+	Active = true,
+}, gui)
+new("UICorner", {CornerRadius = UDim.new(0, 14)}, main)
+local scale = new("UIScale", {Scale = 0}, main)
+local stroke = new("UIStroke", {Thickness = 2.5, Color = Color3.new(1, 1, 1)}, main)
+local gradient = new("UIGradient", {
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 200, 255)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(170, 80, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 80, 170)),
+	}),
+}, stroke)
+
+local function label(text, y, size, color)
+	return new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(0, y),
+		Size = UDim2.new(1, 0, 0, 22),
+		Font = Enum.Font.GothamBold,
+		Text = text,
+		TextSize = size,
+		TextColor3 = color,
+	}, main)
+end
+
+label("ANTI AFK", 14, 20, Color3.new(1, 1, 1))
+local status = label("", 45, 15, OFF_COLOR)
+local timer = label("", 68, 13, GRAY)
+
+local button = new("TextButton", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0, 125),
+	Size = UDim2.fromOffset(210, 44),
+	AutoButtonColor = false,
+	Font = Enum.Font.GothamBold,
+	TextColor3 = Color3.new(1, 1, 1),
+	TextSize = 17,
+}, main)
+new("UICorner", {CornerRadius = UDim.new(0, 10)}, button)
+local btnScale = new("UIScale", {}, button)
+
+local close = new("TextButton", {
+	Position = UDim2.new(1, -30, 0, 8),
+	Size = UDim2.fromOffset(22, 22),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.GothamBold,
+	Text = "X",
+	TextColor3 = GRAY,
+	TextSize = 14,
+}, main)
+
+local function updateTimer()
+	local s = enabled and math.floor(time() - startTime) or 0
+	timer.Text = string.format("เวลา %02d:%02d:%02d | กันเตะ %d ครั้ง",
+		math.floor(s / 3600), math.floor(s / 60) % 60, s % 60, blocked)
+end
+
+local function setEnabled(state)
+	enabled = state
+	startTime = time()
+	blocked = 0
+	local color = state and ON_COLOR or OFF_COLOR
+	button.Text = state and "ปิดใช้งาน" or "เปิดใช้งาน"
+	button.BackgroundColor3 = color
+	status.Text = state and "สถานะ: ทำงานอยู่" or "สถานะ: ปิดอยู่"
+	status.TextColor3 = color
+	updateTimer()
+	pcall(function()
+		(state and onSound or offSound):Play()
+	end)
+end
+
+-- เปิดทำงานทันที
+setEnabled(true)
+
+-- จับเวลา + ขอบสีหมุน
+table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+	gradient.Rotation = (gradient.Rotation + dt * 90) % 360
+	updateTimer()
+end))
+
+-- กันเตะ (Roblox ส่งสัญญาณเมื่อนิ่งประมาณ 2 นาที)
+table.insert(connections, player.Idled:Connect(function()
+	if not enabled then return end
+	local ok, err = pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end)
+	if ok then
+		blocked += 1
+	else
+		status.Text = "ใช้ไม่ได้ในสภาพแวดล้อมนี้"
+		warn("Anti AFK:", err)
+	end
+end))
+
+button.MouseButton1Click:Connect(function()
+	setEnabled(not enabled)
+	btnScale.Scale = 0.88
+	tween(btnScale, 0.4, {Scale = 1}, Enum.EasingStyle.Back)
+end)
+
+close.MouseButton1Click:Connect(function()
+	if closing then return end
+	closing = true
+	enabled = false
+	clickSound:Play()
+	tween(scale, 0.35, {Scale = 0}, Enum.EasingStyle.Back, Enum.EasingDirection.In).Completed:Wait()
+	gui:Destroy()
+end)
+
+-- ลากหน้าต่าง
+local dragging, dragStart, startPos
+local function isPress(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+end
+main.InputBegan:Connect(function(input)
+	if isPress(input) then
+		dragging, dragStart, startPos = true, input.Position, main.Position
+	end
+end)
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+	if isPress(input) then dragging = false end
+end))
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local d = input.Position - dragStart
+		main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end))
+
+gui.Destroying:Connect(function()
+	for _, c in ipairs(connections) do c:Disconnect() end
+end)
+
+-- อนิเมชันเปิด UI
+tween(scale, 0.7, {Scale = 1}, Enum.EasingStyle.Back)
+tween(main, 0.7, {Position = UDim2.fromScale(0.5, 0.5)}, Enum.EasingStyle.Back)
