@@ -1,0 +1,1787 @@
+local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
+local SaveManager = loadstring(game:HttpGet("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/Addons/SaveManager.lua"))()
+local InterfaceManager = loadstring(game:HttpGet("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/Addons/InterfaceManager.lua"))()
+
+-- ปิดสคริปต์ตัวเก่าก่อน กันลูปตกปลาซ้อนกันหลายชุด
+local env = getgenv and getgenv() or _G
+if env.DarkHubFluent then pcall(function() env.DarkHubFluent:Destroy() end) end
+env.DarkHubFluent = Fluent
+
+local Window = Fluent:CreateWindow({
+    Title = "DARK HUB",
+    SubTitle = "v25",
+    TabWidth = 160,
+    Size = UDim2.fromOffset(580, 460),
+    Acrylic = true,
+    Theme = "Dark",
+    MinimizeKey = Enum.KeyCode.LeftControl
+})
+
+local Tabs = {
+    Main = Window:AddTab({ Title = "สถานะ", Icon = "home" }),
+    Farm = Window:AddTab({ Title = "ฟาร์ม", Icon = "pickaxe" }),
+    Esp = Window:AddTab({ Title = "ESP สัตว์", Icon = "eye" }),
+    Settings = Window:AddTab({ Title = "ตั้งค่า", Icon = "settings" })
+}
+
+local Options = Fluent.Options
+
+-- ===== จัดหมวดหน้าสถานะและฟาร์ม (ลำดับตรงนี้คือลำดับบนหน้าจอ) =====
+local Sections = {
+    Status = Tabs.Main:AddSection("สถานะ"),
+    Fish = Tabs.Farm:AddSection("ตกปลา"),
+    Mine = Tabs.Farm:AddSection("ขุดแร่")
+}
+local bagLabel = Sections.Status:AddParagraph({ Title = "กระเป๋า", Content = "กำลังอ่าน..." })
+local oreLabel = Sections.Status:AddParagraph({ Title = "แร่ที่ขุดได้", Content = "ยังไม่ได้ขุด" })
+local oreCount = {}
+
+-- ===== ของที่ใช้ร่วมกันหลายระบบ =====
+local Players = game:GetService("Players")
+local VIM = game:GetService("VirtualInputManager")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local function insideMenu(point)
+    if not Window.Root.Visible then return false end
+    local inset = game:GetService("GuiService"):GetGuiInset()
+    local pos, size = Window.Root.AbsolutePosition, Window.Root.AbsoluteSize
+    local p = point - inset
+    return p.X >= pos.X - 10 and p.X <= pos.X + size.X + 10
+        and p.Y >= pos.Y - 10 and p.Y <= pos.Y + size.Y + 10
+end
+
+-- ใช้กับระบบขุดแร่
+local function overMenu(x, y)
+    if not Window.Root.Visible then return false end
+    return insideMenu(game:GetService("UserInputService"):GetMouseLocation())
+        or (x ~= nil and insideMenu(Vector2.new(x, y)))
+end
+
+local function isShown(obj)
+    while obj and obj ~= game do
+        if obj:IsA("GuiObject") and not obj.Visible then return false end
+        if obj:IsA("LayerCollector") and not obj.Enabled then return false end
+        obj = obj.Parent
+    end
+    return true
+end
+
+-- ===== ระบบตกปลาออโต้ =====
+local enabled, holding, runId = false, false, 0
+local castTime = 1.2
+
+local lastTrack = nil                               -- หลอดมินิเกมที่เจอล่าสุด
+local ignored = setmetatable({}, { __mode = "k" })  -- หลอดที่ค้าง ข้ามชั่วคราว
+local pressX, pressY = 0, 0
+
+-- จุดนี้ทับแผงมินิเกมไหม
+local function overPanel(x, y)
+    local panel = lastTrack and lastTrack.Parent
+    if not (panel and panel:IsA("GuiObject") and isShown(panel)) then return false end
+    local inset = game:GetService("GuiService"):GetGuiInset()
+    local p, s = panel.AbsolutePosition + inset, panel.AbsoluteSize
+    return x >= p.X - 8 and x <= p.X + s.X + 8 and y >= p.Y - 8 and y <= p.Y + s.Y + 8
+end
+
+-- เลือกจุดกดที่ไม่ทับเมนู Dark Hub และแผงมินิเกม
+local function clickPos()
+    local v = workspace.CurrentCamera.ViewportSize
+    for _, s in ipairs({ { 0.75, 0.4 }, { 0.5, 0.5 }, { 0.3, 0.4 }, { 0.5, 0.25 } }) do
+        local x, y = v.X * s[1], v.Y * s[2]
+        if not insideMenu(Vector2.new(x, y)) and not overPanel(x, y) then return x, y end
+    end
+    return v.X * 0.75, v.Y * 0.4
+end
+
+local function setMouse(down)
+    if holding == down then return end
+    if down then pressX, pressY = clickPos() end -- ปล่อยที่จุดเดียวกับที่กด
+    holding = down
+    VIM:SendMouseButtonEvent(pressX, pressY, 0, down, game, 0)
+end
+
+-- หาหลอดตกปลา: กรอบทรงสูงที่มีตัวปลาอยู่ข้างใน และมีแถบครอบ
+local function findMinigame()
+    for _, track in ipairs(playerGui:GetDescendants()) do
+        if track:IsA("GuiObject") and (ignored[track] or 0) < os.clock() then
+            local size, tp = track.AbsoluteSize, track.AbsolutePosition
+            if size.Y > 100 and size.Y > size.X * 3 and isShown(track) then
+                local zone, emoji, image
+                for _, c in ipairs(track.Parent:GetDescendants()) do
+                    if c ~= track and c:IsA("GuiObject") and isShown(c) then
+                        local cs = c.AbsoluteSize
+                        local center = c.AbsolutePosition + cs / 2
+                        if center.X >= tp.X and center.X <= tp.X + size.X
+                            and center.Y >= tp.Y - 10 and center.Y <= tp.Y + size.Y + 10 then
+                            if c:IsA("TextLabel") and (c.Text:find("🐟") or c.Text:find("🐠") or c.Text:find("🐡")) then
+                                emoji = c
+                            elseif c:IsA("ImageLabel") and c.Image ~= "" and cs.Y < size.Y * 0.28 and cs.Y > 8 then
+                                image = c
+                            elseif c.BackgroundTransparency < 1 and cs.X >= size.X * 0.7 and cs.X <= size.X * 1.15
+                                and cs.Y > size.Y * 0.08 and cs.Y < size.Y * 0.8 then
+                                if not zone or cs.Y > zone.AbsoluteSize.Y then zone = c end
+                            end
+                        end
+                    end
+                end
+                local fish = emoji or image -- ใช้อีโมจิปลาก่อนรูปภาพ
+                if zone and fish and not fish:IsDescendantOf(zone) then
+                    lastTrack = track
+                    return zone, fish
+                end
+            end
+        end
+    end
+end
+
+-- ข้อความ "ปลากินเบ็ด! คลิกเดี๋ยวนี้!" บนจอ = สัญญาณเดียวที่ใช้ดึงเบ็ด
+local function isBiteLabel(o)
+    if not (o:IsA("TextLabel") or o:IsA("TextButton")) then return false end
+    local t = o.Text:gsub("<[^>]->", "")
+    if not (t:find("กินเบ็ด", 1, true) or t:find("คลิกเดี๋ยวนี้", 1, true)) then return false end
+    for _, w in ipairs({ "ยังไม่", "ไม่กิน", "รอปลา", "รอกิน", "กำลังรอ" }) do
+        if t:find(w, 1, true) then return false end
+    end
+    return o.TextTransparency < 1 and isShown(o)
+end
+
+local function biteLabels()
+    local found = {}
+    for _, o in ipairs(playerGui:GetDescendants()) do
+        if isBiteLabel(o) then found[o] = true end
+    end
+    return found
+end
+
+local function playMinigame(zone, fish, id)
+    local track = lastTrack
+    local lastZ, lastF, lastT, lostAt
+    local vz, vf = 0, 0
+    local toggleAt = 0
+    local movedAt, markZ, markF = os.clock(), nil, nil
+
+    setMouse(false)
+    while enabled and id == runId and not Fluent.Unloaded do
+        local now = os.clock()
+        if track and zone.Parent and fish.Parent and isShown(zone) and isShown(fish) then
+            lostAt = nil
+            local zH = zone.AbsoluteSize.Y
+            local z = zone.AbsolutePosition.Y + zH / 2
+            local f = fish.AbsolutePosition.Y + fish.AbsoluteSize.Y / 2
+            local top = track.AbsolutePosition.Y
+            local bottom = top + track.AbsoluteSize.Y
+
+            -- ความเร็วแบบเฉลี่ย กันค่ากระตุกทีละเฟรม
+            if lastT and now > lastT then
+                local dt = now - lastT
+                local a = math.min(dt * 20, 1)
+                vz += ((z - lastZ) / dt - vz) * a
+                vf += ((f - lastF) / dt - vf) * a
+            end
+            lastZ, lastF, lastT = z, f, now
+
+            -- เป้าหมาย = ตำแหน่งปลาล่วงหน้า แต่ไม่เกินระยะที่แถบไปถึงได้
+            local target = math.clamp(f + vf * 0.1, top + zH / 2, bottom - zH / 2)
+            local err = (z + vz * 0.18) - target   -- บวก = แถบอยู่ต่ำกว่าปลา
+            local dead = math.max(zH * 0.04, 2)
+
+            local want = holding
+            if err > dead then want = true
+            elseif err < -dead then want = false end
+
+            -- ปลาอยู่สุดหลอด: กด/ปล่อยค้างไว้เลย
+            if f <= top + zH * 0.35 then want = true
+            elseif f >= bottom - zH * 0.35 then want = false end
+
+            if want ~= holding and now - toggleAt > 0.03 then
+                toggleAt = now
+                setMouse(want)
+            end
+
+            -- ไม่มีอะไรขยับเกิน 10 วิ = จับผิดหลอดหรือค้าง
+            if not markZ or math.abs(z - markZ) > 2 or math.abs(f - markF) > 2 then
+                movedAt, markZ, markF = now, z, f
+            elseif now - movedAt > 10 then
+                ignored[track] = now + 10
+                warn("[AutoFish] หลอดค้าง ข้ามชั่วคราว")
+                break
+            end
+        else
+            -- หายแวบเดียวยังไม่เลิก ลองหาใหม่ก่อน
+            lostAt = lostAt or now
+            setMouse(false)
+            lastT, vz, vf = nil, 0, 0
+            local z2, f2 = findMinigame()
+            if z2 then
+                zone, fish, track = z2, f2, lastTrack
+            elseif now - lostAt > 0.5 then
+                break
+            end
+        end
+        RunService.RenderStepped:Wait()
+    end
+    setMouse(false)
+end
+
+local recastDelay, maxWait = 2.5, 90
+local bagFull, sellRequested, ignoreFull = false, false, false
+local needSell, sellTrip                   -- กำหนดค่าในส่วนขายปลา
+
+local function fishingLoop(id)
+    local function active() return enabled and id == runId and not Fluent.Unloaded end
+    local function sleep(sec)
+        local t = os.clock()
+        while active() and os.clock() - t < sec do task.wait(0.1) end
+    end
+    local function click()
+        setMouse(true)
+        task.wait(0.08)
+        setMouse(false)
+    end
+
+    local lineOut, castAt = false, 0   -- lineOut = เบ็ดอยู่ในน้ำ ห้ามเหวี่ยงซ้ำ
+    local before = {}                  -- ข้อความที่เห็นอยู่แล้ว ไม่นับซ้ำ
+
+    while active() do
+        local zone, fish = findMinigame()
+        if zone then
+            playMinigame(zone, fish, id)
+            lineOut = false
+            sleep(recastDelay)
+        elseif lineOut and needSell() then
+            click() -- เก็บเบ็ดก่อนไปขาย
+            sleep(1.5)
+            lineOut = false
+        elseif not lineOut and needSell() then
+            if not sellTrip(active) and active() then
+                Options.AutoFish:SetValue(false)
+                Fluent:Notify({ Title = "ขายปลา", Content = "ขายไม่สำเร็จ หยุดตกปลาแล้ว ดูรายละเอียดใน F9", Duration = 8 })
+                break
+            end
+        elseif not lineOut then
+            -- 1) เหวี่ยงครั้งเดียว
+            setMouse(true)
+            sleep(castTime)
+            setMouse(false)
+            lineOut = true
+            sleep(2)
+            castAt, before = os.clock(), biteLabels()
+        else
+            -- 2) ถือเบ็ดรอ ไม่คลิกอะไรจนกว่าข้อความจะขึ้นใหม่
+            local now = biteLabels()
+            local bit = false
+            for label in pairs(now) do
+                if not before[label] then bit = true end
+            end
+            before = now
+
+            if bit then
+                print("[AutoFish] ปลากินเบ็ด ดึงเบ็ด")
+                click()
+                local t = os.clock()
+                while active() and os.clock() - t < 6 and not bagFull and not findMinigame() do task.wait(0.1) end
+                -- ถ้ามินิเกมไม่ขึ้น จะกลับไปรอต่อ ไม่เหวี่ยงใหม่
+            elseif os.clock() - castAt > maxWait then
+                print("[AutoFish] รอนานเกินกำหนด เก็บเบ็ดแล้วเหวี่ยงใหม่")
+                click()
+                sleep(2)
+                lineOut = false
+            end
+            task.wait(0.1)
+        end
+    end
+    if id == runId then setMouse(false) end
+end
+
+-- ===== หยุดเมื่อกระเป๋าเต็ม =====
+-- เจอข้อความ "กระเป๋า...เต็ม" หรือตัวเลขกระเป๋าครบ เช่น 50/50
+local function findBagFull()
+    for _, o in ipairs(playerGui:GetDescendants()) do
+        if o:IsA("TextLabel") and isShown(o) and o.TextTransparency < 1 then
+            local text = o.Text:gsub("<[^>]->", ""):gsub(",", "")
+            local isBag = text:find("กระเป๋า") ~= nil or text:find("ย่าม") ~= nil
+
+            if isBag and text:find("เต็ม") and not text:find("ไม่เต็ม") then
+                return text
+            end
+
+            local n, m = text:match("(%d+)%s*/%s*(%d+)")
+            if n then
+                local p = o
+                while not isBag and p and p ~= playerGui do
+                    local name = p.Name:lower()
+                    isBag = name:find("bag") ~= nil or name:find("inventory") ~= nil
+                    p = p.Parent
+                end
+                if isBag and tonumber(m) > 0 and tonumber(n) >= tonumber(m) then
+                    return text
+                end
+            end
+        end
+    end
+end
+
+-- ===== ระบบขายปลาออโต้ =====
+do
+    local PathfindingService = game:GetService("PathfindingService")
+    local Http = game:GetService("HttpService")
+    local SHOP_FILE = "dark_fish_shop.json"
+    local shopPos = nil
+    pcall(function()
+        if isfile(SHOP_FILE) then
+            local d = Http:JSONDecode(readfile(SHOP_FILE))
+            if d.place == game.PlaceId then shopPos = Vector3.new(d.x, d.y, d.z) end
+        end
+    end)
+
+    local function getChar()
+        local char = player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if root and hum and hum.Health > 0 then return char, root, hum end
+    end
+
+    local function waitFor(active, sec, check)
+        local t = os.clock()
+        repeat
+            local result = check()
+            if result then return result end
+            task.wait(0.2)
+        until not active() or os.clock() - t > sec
+    end
+
+    -- หา ProximityPrompt ของคนรับซื้อปลา
+    local function findPrompt()
+        for _, o in ipairs(workspace:GetDescendants()) do
+            if o:IsA("ProximityPrompt") then
+                local text = o.ObjectText .. " " .. o.ActionText
+                if text:find("ขายปลา", 1, true) or text:find("รับซื้อปลา", 1, true) then
+                    local part = o.Parent
+                    local pos
+                    if part:IsA("BasePart") then pos = part.Position
+                    elseif part:IsA("Attachment") then pos = part.WorldPosition
+                    elseif part:IsA("Model") then pos = part:GetPivot().Position end
+                    if pos then return o, pos end
+                end
+            end
+        end
+    end
+
+    local function walkTo(goal, reach, active)
+        local _, root, hum = getChar()
+        if not root then return false end
+        local function near()
+            local d = goal - root.Position
+            return Vector3.new(d.X, 0, d.Z).Magnitude <= reach and math.abs(d.Y) < 10
+        end
+
+        local started, stuck = os.clock(), 0
+        while active() and os.clock() - started < 120 and stuck < 8 do
+            if near() then return true end
+            local path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5,
+                AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 4, Costs = { Water = 5 } })
+            local ok = pcall(path.ComputeAsync, path, root.Position, goal)
+            local points = ok and path.Status == Enum.PathStatus.Success and path:GetWaypoints()
+                or { { Position = goal } } -- หาเส้นทางไม่ได้ เดินตรงไป
+
+            for i = 1, #points do
+                local wp = points[i]
+                local checkAt, checkPos, blocked = os.clock(), root.Position, false
+                if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+                while active() and not near() do
+                    local d = wp.Position - root.Position
+                    if Vector3.new(d.X, 0, d.Z).Magnitude < 2.5 then break end
+                    hum:MoveTo(wp.Position)
+                    task.wait(0.1)
+                    if os.clock() - checkAt > 1.5 then
+                        if (root.Position - checkPos).Magnitude < 2 then
+                            stuck += 1
+                            hum.Jump = true
+                            hum:MoveTo(root.Position + root.CFrame.RightVector * (stuck % 2 == 0 and 5 or -5))
+                            task.wait(0.5)
+                            blocked = true
+                            break
+                        end
+                        checkAt, checkPos = os.clock(), root.Position
+                    end
+                end
+                if blocked or near() or not active() or os.clock() - started > 120 then break end
+            end
+            task.wait(0.1)
+        end
+        return near()
+    end
+
+    -- หาข้อความบนจอที่ตรงเงื่อนไข
+    local function findText(match, layer)
+        for _, o in ipairs((layer or playerGui):GetDescendants()) do
+            if (o:IsA("TextLabel") or o:IsA("TextButton")) and isShown(o) then
+                local t = o.Text:gsub("<[^>]->", ""):match("^%s*(.-)%s*$")
+                if match(t) then return o end
+            end
+        end
+    end
+
+    local function clickGui(o)
+        local p = o.AbsolutePosition + o.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset()
+        VIM:SendMouseMoveEvent(p.X, p.Y, game)
+        task.wait(0.15)
+        VIM:SendMouseButtonEvent(p.X, p.Y, 0, true, game, 0)
+        task.wait(0.1)
+        VIM:SendMouseButtonEvent(p.X, p.Y, 0, false, game, 0)
+        task.wait(0.4)
+    end
+
+    local function isSellAll(t) return t == "ขายปลาทั้งหมด" end
+    local function isConfirm(t) return t:find("^ขาย%s*·") ~= nil end
+    local function isClose(t) return t == "×" or t == "✕" or t == "✖" or t == "X" end
+
+    local function openShop(active)
+        for _ = 1, 3 do
+            local prompt = findPrompt()
+            if prompt and fireproximityprompt then
+                fireproximityprompt(prompt)
+            else
+                VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                task.wait((prompt and prompt.HoldDuration or 0.5) + 0.2)
+                VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+            end
+            local button = waitFor(active, 3, function() return findText(isSellAll) end)
+            if button or not active() then return button end
+        end
+    end
+
+    -- กดขายทั้งหมด > ยืนยัน > ปิดหน้าต่าง
+    local function sellInShop(active)
+        local button = openShop(active)
+        if not button then warn("[AutoSell] เปิดร้านไม่ได้") return false end
+        local layer = button:FindFirstAncestorWhichIsA("LayerCollector")
+
+        local sold = false
+        for _ = 1, 3 do
+            if not active() then return false end
+            clickGui(button)
+            local confirm = waitFor(active, 3, function() return findText(isConfirm) end)
+            if confirm then
+                clickGui(confirm)
+                sold = waitFor(active, 4, function() return not findText(isConfirm) end)
+                break
+            end
+        end
+        task.wait(0.8)
+
+        -- ปิดร้าน ลองซ้ำจนหน้าต่างหายจริง
+        for _ = 1, 3 do
+            if not findText(isSellAll) then break end
+            local close = findText(isClose, layer)
+            if not close then
+                local best
+                for _, o in ipairs(layer:GetDescendants()) do
+                    if o:IsA("GuiButton") and isShown(o) then
+                        if o.Name:lower():find("close") then close = o break end
+                        -- ปุ่มเล็กที่อยู่มุมขวาบนสุด
+                        local size, pos = o.AbsoluteSize, o.AbsolutePosition
+                        if size.X >= 20 and size.X <= 70 and size.Y >= 20 and size.Y <= 70
+                            and (not best or pos.X - pos.Y > best.AbsolutePosition.X - best.AbsolutePosition.Y) then
+                            best = o
+                        end
+                    end
+                end
+                close = close or best
+            end
+            if not close then break end
+            clickGui(close)
+        end
+        if findText(isSellAll) then warn("[AutoSell] หน้าต่างร้านยังไม่ปิด") end
+        if not sold then warn("[AutoSell] กดยืนยันขายไม่สำเร็จ") end
+        return sold == true
+    end
+
+    -- หยิบคันเบ็ดกลับมาถือ
+    local function equipRod(hum, char, toolName)
+        local backpack = player:FindFirstChild("Backpack")
+        if char:FindFirstChildOfClass("Tool") then return end
+        if backpack then
+            for _, t in ipairs(backpack:GetChildren()) do
+                local name = t.Name:lower()
+                if t:IsA("Tool") and (t.Name == toolName
+                    or (not toolName and (name:find("เบ็ด") or name:find("rod")))) then
+                    hum:EquipTool(t)
+                    return
+                end
+            end
+        end
+        local slot = Options.RodSlot.Value
+        if slot > 0 then
+            local keys = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
+            VIM:SendKeyEvent(true, Enum.KeyCode[keys[slot]], false, game)
+            task.wait(0.05)
+            VIM:SendKeyEvent(false, Enum.KeyCode[keys[slot]], false, game)
+        end
+    end
+
+    needSell = function()
+        if sellRequested then return true end
+        if not Options.AutoSell.Value then return false end
+        return bagFull
+    end
+
+    sellTrip = function(active)
+        sellRequested = false
+        local char, root, hum = getChar()
+        if not root then return false end
+
+        local home, camHome = root.CFrame, workspace.CurrentCamera.CFrame
+        local tool = char:FindFirstChildOfClass("Tool")
+        local prompt, pos = findPrompt()
+        local goal = pos or shopPos
+        if not goal then
+            warn("[AutoSell] ไม่เจอร้าน ให้ไปยืนหน้าร้านแล้วกดปุ่ม จำตำแหน่งร้าน")
+            return false
+        end
+        local reach = prompt and math.max(math.min(prompt.MaxActivationDistance - 2, 7), 3) or 4
+
+        setMouse(false)
+        local reopen = Window.Root.Visible
+        if reopen then Window:Minimize() end -- กันเมนูบังปุ่มร้าน
+
+        print("[AutoSell] เดินไปขายปลา")
+        local ok = walkTo(goal, reach, active) and sellInShop(active)
+        if ok then
+            -- ข้อความ "เต็ม" อาจค้างบนจอ ไม่นับจนกว่าจะหายไป
+            ignoreFull = true
+            bagFull = false
+        end
+
+        -- เดินกลับจุดเดิมแม้ขายไม่สำเร็จ ถ้าไม่ถึงลองอีกรอบ
+        local back = active() and (walkTo(home.Position, 2.5, active) or walkTo(home.Position, 6, active))
+        if back and active() then
+            char, root, hum = getChar()
+            if not root then return false end
+            hum:MoveTo(root.Position)
+            task.wait(0.3)
+            root.CFrame = home
+            workspace.CurrentCamera.CFrame = camHome
+            if reopen and Window.Minimized then Window:Minimize() end
+            equipRod(hum, char, tool and tool.Name)
+            task.wait(0.5)
+            print("[AutoSell] กลับถึงจุดเดิม เริ่มตกปลาต่อ")
+        elseif reopen and Window.Minimized then
+            Window:Minimize()
+        end
+        if not back then warn("[AutoSell] เดินกลับจุดเดิมไม่ถึง") end
+        return ok and back and true or false
+    end
+
+    Sections.Fish:AddToggle("AutoSell", { Title = "ขายปลาออโต้", Default = true })
+    Sections.Fish:AddSlider("RodSlot", { Title = "ช่องคันเบ็ด (0 = ไม่ต้องกด)", Default = 0, Min = 0, Max = 9, Rounding = 0 })
+    Sections.Fish:AddButton({ Title = "จำตำแหน่งร้านขายปลา", Description = "ยืนหน้าคนรับซื้อจนเห็นปุ่ม E แล้วกด",
+        Callback = function()
+            local _, root = getChar()
+            if not root then return end
+            shopPos = root.Position
+            pcall(function()
+                writefile(SHOP_FILE, Http:JSONEncode({ place = game.PlaceId,
+                    x = shopPos.X, y = shopPos.Y, z = shopPos.Z }))
+            end)
+            Fluent:Notify({ Title = "ขายปลา", Content = "จำตำแหน่งร้านแล้ว", Duration = 3 })
+        end })
+    Sections.Fish:AddButton({ Title = "ไปขายปลาเดี๋ยวนี้", Description = "เปิดตกปลาออโต้ก่อน แล้วกด",
+        Callback = function()
+            if enabled then sellRequested = true
+            else Fluent:Notify({ Title = "ขายปลา", Content = "เปิดตกปลาออโต้ก่อน", Duration = 4 }) end
+        end })
+end
+
+local AutoFish = Sections.Fish:AddToggle("AutoFish", { Title = "ตกปลาออโต้", Default = false })
+AutoFish:OnChanged(function()
+    enabled = Options.AutoFish.Value
+    runId += 1
+    setMouse(false)
+    if enabled then
+        local id = runId
+
+        -- เฝ้ากระเป๋าแยกจากลูปตกปลา และจำไว้แม้ข้อความขึ้นแวบเดียว
+        bagFull, ignoreFull = false, false
+        task.spawn(function()
+            while enabled and id == runId and not Fluent.Unloaded do
+                local full = findBagFull()
+                if not full then ignoreFull = false end
+                if full and not bagFull and not ignoreFull then
+                    print("[AutoFish] กระเป๋าเต็ม:", full)
+                    if Options.AutoSell.Value then
+                        bagFull = true
+                    elseif Options.StopWhenFull.Value then
+                        Options.AutoFish:SetValue(false)
+                        Fluent:Notify({ Title = "กระเป๋าเต็ม", Content = "หยุดตกปลาแล้ว", Duration = 8 })
+                        break
+                    end
+                end
+                task.wait(0.2)
+            end
+        end)
+
+        task.delay(1, fishingLoop, id) -- รอ 1 วิ ให้เอาเมาส์ออกจากเมนู
+    end
+end)
+
+Sections.Fish:AddToggle("StopWhenFull", { Title = "หยุดตกปลาเมื่อกระเป๋าเต็ม", Default = true })
+Sections.Fish:AddSlider("CastTime", { Title = "กดค้างเหวี่ยงเบ็ด (วินาที)", Default = 1.2, Min = 0.3, Max = 3,
+    Rounding = 1, Callback = function(v) castTime = v end })
+Sections.Fish:AddSlider("RecastDelay", { Title = "พักก่อนเหวี่ยงใหม่ (วินาที)", Default = 2.5, Min = 1, Max = 6,
+    Rounding = 1, Callback = function(v) recastDelay = v end })
+Sections.Fish:AddSlider("MaxWait", { Title = "รอปลานานสุดก่อนเหวี่ยงใหม่ (วินาที)", Default = 90, Min = 30, Max = 300,
+    Rounding = 0, Callback = function(v) maxWait = v end })
+
+-- ===== ระบบขุดแร่ออโต้ =====
+do
+    local PathfindingService = game:GetService("PathfindingService")
+
+    local mining, mineRun = false, 0
+    local searchRadius = 150
+    local standDist = 1.5                                 -- ระยะยืนขุด (วัดจากขอบก้อนแร่)
+    local oreTypes = {}                                   -- ชนิดแร่ที่จำไว้
+    local skipped = setmetatable({}, { __mode = "k" })    -- แร่ที่ข้ามชั่วคราว
+    local mouseDown, mouseX, mouseY = false, 0, 0
+    local promptLabel, lastPromptScan = nil, 0
+    local oreCache, cacheAt = {}, -math.huge   -- รายชื่อแร่ในแมพ
+
+    local function getChar()
+        local char = player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if root and hum and hum.Health > 0 then return char, root, hum end
+    end
+
+    local function release()
+        if not mouseDown then return end
+        mouseDown = false
+        VIM:SendMouseButtonEvent(mouseX, mouseY, 0, false, game, 0)
+    end
+
+    local function hold(x, y)
+        release()
+        mouseX, mouseY, mouseDown = x, y, true
+        VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+    end
+
+    -- ข้อความ "คลิก (กดค้าง) เพื่อขุด"
+    local function hasPrompt()
+        if promptLabel and promptLabel.Parent and promptLabel.Text:find("เพื่อขุด") then
+            if isShown(promptLabel) then return true end
+        end
+        if os.clock() - lastPromptScan < 0.4 then return false end
+        lastPromptScan = os.clock()
+        for _, o in ipairs(playerGui:GetDescendants()) do
+            if o:IsA("TextLabel") and o.Text:find("เพื่อขุด") and isShown(o) then
+                promptLabel = o
+                return true
+            end
+        end
+        return false
+    end
+
+    local function positionOf(obj)
+        if not obj then return nil end
+        if obj:IsA("BasePart") then return obj.Position end
+        if obj:IsA("Attachment") then return obj.WorldPosition end
+        if obj:IsA("Model") then return obj:GetPivot().Position end
+    end
+
+    local function boundsOf(ore)
+        if ore:IsA("Model") then
+            local cf, size = ore:GetBoundingBox()
+            return cf.Position, size
+        end
+        return ore.Position, ore.Size
+    end
+
+    -- ไต่ขึ้นไปหาตัวก้อนแร่ (โมเดลที่อยู่ใต้โฟลเดอร์)
+    local function oreRoot(obj)
+        if obj:IsA("Attachment") then obj = obj.Parent end
+        while obj.Parent and obj.Parent ~= workspace and not obj.Parent:IsA("Folder") do
+            obj = obj.Parent
+        end
+        if obj:IsA("Model") or obj:IsA("BasePart") then return obj end
+    end
+
+    local function isCharacterPart(obj)
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p.Character and (obj == p.Character or obj:IsDescendantOf(p.Character)) then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- จำชนิดแร่จากป้ายชื่อ "แร่..." หรือเส้นขอบ Highlight ของก้อนที่อยู่ใกล้ตัว
+    local function learnOre()
+        local _, root = getChar()
+        if not root then return nil end
+        local best, bestDist = nil, 20
+
+        for _, container in ipairs({ workspace, playerGui }) do
+            for _, o in ipairs(container:GetDescendants()) do
+                local target
+                if o:IsA("BillboardGui") and o.Enabled then
+                    for _, t in ipairs(o:GetDescendants()) do
+                        if t:IsA("TextLabel") and t.Text:find("แร่") and isShown(t) then
+                            target = o.Adornee or o.Parent
+                            break
+                        end
+                    end
+                elseif o:IsA("Highlight") and o.Enabled then
+                    target = o.Adornee or o.Parent
+                end
+
+                local pos = positionOf(target)
+                if pos and not isCharacterPart(target) then
+                    local d = (pos - root.Position).Magnitude
+                    local ore = d < 20 and oreRoot(target)
+                    if ore and not ore:FindFirstChildOfClass("Humanoid") then
+                        -- ป้าย "แร่" จำทุกก้อนรอบตัว ส่วน Highlight จำเฉพาะเมื่อยังไม่รู้จักแร่เลย
+                        if o:IsA("BillboardGui") then
+                            local key = ore.ClassName .. ":" .. ore.Name
+                            if not oreTypes[key] then
+                                oreTypes[key], cacheAt = true, -math.huge
+                                print("[AutoMine] จำแร่:", ore:GetFullName())
+                            end
+                        end
+                        if d < bestDist then best, bestDist = ore, d end
+                    end
+                end
+            end
+        end
+
+        if best then
+            local key = best.ClassName .. ":" .. best.Name
+            if not oreTypes[key] then
+                oreTypes[key], cacheAt = true, -math.huge
+                print("[AutoMine] จำแร่:", best:GetFullName())
+                Fluent:Notify({ Title = "จำแร่แล้ว", Content = best.Name, Duration = 3 })
+            end
+        end
+        return best
+    end
+
+    -- แร่ยังอยู่ไหม (ถูกลบ หรือถูกทำให้ล่องหน = ขุดหมดแล้ว)
+    local function isAlive(ore)
+        if not ore:IsDescendantOf(workspace) then return false end
+        if ore:IsA("BasePart") and ore.Transparency < 0.95 then return true end
+        for _, p in ipairs(ore:GetDescendants()) do
+            if p:IsA("BasePart") and p.Transparency < 0.95 then return true end
+        end
+        return false
+    end
+
+    local function distanceTo(ore, root)
+        local center, size = boundsOf(ore)
+        local diff = center - root.Position
+        local flat = Vector3.new(diff.X, 0, diff.Z).Magnitude
+        return flat - math.min(size.X, size.Z) / 2, math.abs(diff.Y)
+    end
+
+    -- คะแนนยิ่งน้อยยิ่งใกล้ (วัดจากผิวก้อนแร่ และให้น้ำหนักความสูง)
+    local function oreScore(ore, root)
+        local flat, height = distanceTo(ore, root)
+        return math.max(flat, 0) + height * 1.5
+    end
+
+    local function findNearestOre()
+        local _, root = getChar()
+        if not root then return nil end
+
+        if os.clock() - cacheAt > 3 then
+            cacheAt, oreCache = os.clock(), {}
+            for _, o in ipairs(workspace:GetDescendants()) do
+                if (o:IsA("Model") or o:IsA("BasePart")) and oreTypes[o.ClassName .. ":" .. o.Name] then
+                    table.insert(oreCache, o)
+                end
+            end
+        end
+
+        local best, bestScore = nil, searchRadius
+        for _, o in ipairs(oreCache) do
+            local alive = o.Parent and isAlive(o)
+            if not alive and skipped[o] == math.huge then skipped[o] = nil end -- รอเกิดใหม่
+            if alive and (not skipped[o] or os.clock() > skipped[o]) then
+                local score = oreScore(o, root)
+                if score < bestScore then best, bestScore = o, score end
+            end
+        end
+        return best, bestScore
+    end
+
+    local function inRange(ore, root)
+        local flat, height = distanceTo(ore, root)
+        return flat <= standDist and height < 8
+    end
+
+    -- ===== ระบบเดินหลบสิ่งกีดขวาง =====
+    local ANGLES = { 0, 30, -30, 60, -60, 90, -90, 125, -125, 160, -160 }
+
+    local function flatOf(v) return Vector3.new(v.X, 0, v.Z) end
+
+    local function turn(v, deg)
+        return CFrame.Angles(0, math.rad(deg), 0):VectorToWorldSpace(v)
+    end
+
+    local function rayParams(ore)
+        local ignore = { ore }
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p.Character then table.insert(ignore, p.Character) end
+        end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = ignore
+        params.IgnoreWater = true -- ลุยน้ำได้ ไม่นับน้ำเป็นสิ่งกีดขวาง
+        return params
+    end
+
+    -- ยิงเรย์ โดยมองข้ามของที่เดินทะลุได้
+    local function cast(origin, dir, params)
+        for _ = 1, 8 do
+            local hit = workspace:Raycast(origin, dir, params)
+            if not hit then return nil end
+            if hit.Instance.CanCollide then return hit end
+            params:AddToFilter(hit.Instance)
+        end
+    end
+
+    -- มีน้ำอยู่ตรงจุดนี้ไหม
+    local function isWaterAt(pos)
+        local params = rayParams(nil)
+        params.IgnoreWater = false
+        local hit = workspace:Raycast(pos + Vector3.new(0, 6, 0), Vector3.new(0, -20, 0), params)
+        return hit ~= nil and (hit.Material == Enum.Material.Water
+            or hit.Instance.Name:lower():find("water") ~= nil)
+    end
+
+    local function feetOf(root, hum)
+        local drop = hum.RigType == Enum.HumanoidRigType.R6 and 3
+            or (root.Size.Y / 2 + hum.HipHeight)
+        return root.Position - Vector3.new(0, drop, 0)
+    end
+
+    -- ตรวจทางข้างหน้า: "clear" เดินได้, "jump" ต้องกระโดด, nil ไปไม่ได้
+    local function probe(root, hum, dir, dist, params)
+        local feet = feetOf(root, hum)
+        local ahead = feet + dir * dist
+        local ground = cast(ahead + Vector3.new(0, 6, 0), Vector3.new(0, -20, 0), params)
+        if (not ground or ground.Position.Y - feet.Y < -10) and not isWaterAt(ahead) then
+            return nil -- เหว (ถ้าเป็นน้ำ ลุยต่อได้)
+        end
+
+        local side = dir:Cross(Vector3.yAxis)
+        local needJump = false
+        for _, offset in ipairs({ -1.2, 0, 1.2 }) do -- กว้างเท่าตัวละคร
+            local base = feet + side * offset
+            local function blockedAt(h)
+                return cast(base + Vector3.new(0, h, 0), dir * dist, params) ~= nil
+            end
+            if blockedAt(1.2) or blockedAt(3) then
+                if blockedAt(6) then return nil end -- สูงเกินกระโดด
+                needJump = true
+            end
+        end
+        return needJump and "jump" or "clear"
+    end
+
+    -- เลือกทิศที่ใกล้เป้าหมายที่สุดและไม่ติดอะไร
+    local function steer(root, hum, want, bias, params)
+        for _, a in ipairs(ANGLES) do
+            local dir = turn(want, a * bias)
+            local state = probe(root, hum, dir, 4, params)
+            if state then return dir, state end
+        end
+    end
+
+    -- จุดยืนรอบก้อนแร่ (ลองหลายด้าน เผื่อด้านหนึ่งติดกำแพงหรืออยู่ในน้ำ)
+    local function goalPoints(ore, root, params)
+        local center, size = boundsOf(ore)
+        local radius = math.min(size.X, size.Z) / 2 + 2.5
+        local toMe = flatOf(root.Position - center)
+        toMe = toMe.Magnitude > 0.1 and toMe.Unit or Vector3.xAxis
+        local goals = {}
+        for _, a in ipairs({ 0, 60, -60, 120, -120, 180 }) do
+            local p = center + turn(toMe, a) * radius
+            local hit = cast(p + Vector3.new(0, 6, 0), Vector3.new(0, -25, 0), params)
+            if hit then
+                table.insert(goals, hit.Position + Vector3.new(0, 2, 0))
+            end
+        end
+        return goals
+    end
+
+    local function computePath(from, goals, active)
+        for _, radius in ipairs({ 2.5, 1.5 }) do -- ตัวใหญ่ก่อน แล้วค่อยลองช่องแคบ
+            for _, goal in ipairs(goals) do
+                if not active() then return {} end
+                local path = PathfindingService:CreatePath({
+                    AgentRadius = radius, AgentHeight = 5,
+                    AgentCanJump = true, AgentCanClimb = true,
+                    WaypointSpacing = 4,
+                    Costs = { Water = 1 } -- เดินผ่านน้ำได้เหมือนพื้นปกติ
+                })
+                local ok = pcall(path.ComputeAsync, path, from, goal)
+                if ok and path.Status == Enum.PathStatus.Success then
+                    return path:GetWaypoints()
+                end
+            end
+        end
+        return {}
+    end
+
+    -- กระโดดพร้อมดันตัวไปข้างหน้า เพื่อข้ามหิน
+    local function jumpOver(root, hum, dir)
+        VIM:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+        hum.Jump = true
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        local started = os.clock()
+        while os.clock() - started < 0.7 do
+            hum:MoveTo(root.Position + dir * 6)
+            task.wait()
+        end
+        VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+    end
+
+    local function walkTo(ore, active)
+        local _, root, hum = getChar()
+        if not root then return false end
+
+        local params = rayParams(ore)
+        local points, index, needPath = {}, 1, true
+        local started, checkAt, checkPos = os.clock(), os.clock(), root.Position
+        local stuck, bias = 0, 1
+        local scanAt = 0
+
+        while active() and isAlive(ore) and os.clock() - started < 45 do
+            if not root.Parent or hum.Health <= 0 then return false end
+            if inRange(ore, root) then
+                hum:MoveTo(root.Position)
+                return true
+            end
+
+            -- ระหว่างเดิน ถ้ามีแร่อื่นใกล้กว่า ให้เปลี่ยนไปขุดก้อนนั้นก่อน
+            if os.clock() - scanAt > 0.3 then
+                scanAt = os.clock()
+                local near, score = findNearestOre()
+                if near and near ~= ore and score < oreScore(ore, root) - 2 then
+                    hum:MoveTo(root.Position)
+                    return false, true
+                end
+            end
+
+            do
+                -- ว่ายอยู่และเป้าหมายไม่ได้อยู่ต่ำกว่า: กระโดดช่วยให้ขึ้นฝั่งได้
+                if hum:GetState() == Enum.HumanoidStateType.Swimming
+                    and boundsOf(ore).Y >= root.Position.Y - 1 then
+                    hum.Jump = true
+                end
+
+                if needPath then
+                    needPath = false
+                    points = computePath(root.Position, goalPoints(ore, root, params), active)
+                    index = 2 -- จุดแรกคือตำแหน่งตัวเอง
+                    checkAt, checkPos = os.clock(), root.Position
+                end
+
+                local wp = points[index]
+                while wp and flatOf(wp.Position - root.Position).Magnitude < 2.5
+                    and math.abs(wp.Position.Y - root.Position.Y) < 6 do
+                    index += 1
+                    wp = points[index]
+                end
+
+                local target = wp and wp.Position or boundsOf(ore)
+                local want = flatOf(target - root.Position)
+
+                if wp and wp.Action == Enum.PathWaypointAction.Jump then
+                    hum.Jump = true
+                    hum:MoveTo(wp.Position)
+                elseif want.Magnitude > 0.1 then
+                    local dir, state = steer(root, hum, want.Unit, bias, params)
+                    if dir then
+                        if state == "jump" then hum.Jump = true end
+                        hum:MoveTo(root.Position + dir * 4)
+                    else -- ตันทุกทิศ ลองกระโดดถอยหลัง
+                        hum.Jump = true
+                        hum:MoveTo(root.Position - want.Unit * 5)
+                    end
+                end
+
+                -- ติดอยู่กับที่เกิน 1.2 วินาที (นับเฉพาะแนวราบ การกระโดดขึ้นลงไม่นับ)
+                if os.clock() - checkAt > 1.2 then
+                    if flatOf(root.Position - checkPos).Magnitude < 2 then
+                        -- เข้าชิดกว่านี้ไม่ได้แล้ว (ตัวชนก้อนแร่) แต่อยู่ในระยะขุด ให้ขุดเลย
+                        local flat, height = distanceTo(ore, root)
+                        if height < 8 and (flat < 3.5 or (flat < 7 and hasPrompt())) then
+                            hum:MoveTo(root.Position)
+                            return true
+                        end
+                        stuck += 1
+                        local ahead = want.Magnitude > 0.1 and want.Unit or root.CFrame.LookVector
+                        print("[AutoMine] ติดสิ่งกีดขวาง กระโดดข้าม ครั้งที่", stuck)
+                        if stuck >= 3 then -- กระโดดแล้วไม่พ้น: ถอย เบี่ยงข้าง
+                            bias = -bias
+                            local dir = steer(root, hum, turn(-ahead, 60 * bias), bias, params)
+                            if dir then
+                                hum:MoveTo(root.Position + dir * 8)
+                                task.wait(0.6)
+                                ahead = turn(ahead, 35 * bias)
+                            end
+                            needPath = true
+                        end
+                        jumpOver(root, hum, ahead)
+                        if stuck >= 6 then return false end -- ข้ามแร่ก้อนนี้
+                    else
+                        stuck = math.max(stuck - 1, 0)
+                    end
+                    checkAt, checkPos = os.clock(), root.Position
+                end
+            end
+            task.wait(0.1)
+        end
+        return false
+    end
+
+    -- หันตัวและกล้องไปที่แร่ แล้วคืนตำแหน่งบนจอสำหรับกด
+    local function aim(ore)
+        local _, root = getChar()
+        if not root then return nil end
+        local center = boundsOf(ore)
+        local flat = Vector3.new(center.X - root.Position.X, 0, center.Z - root.Position.Z)
+        if flat.Magnitude < 0.1 then return nil end
+        root.CFrame = CFrame.lookAt(root.Position, root.Position + flat)
+
+        local cam = workspace.CurrentCamera
+        if Options.MineCamLock.Value then
+            cam.CFrame = CFrame.lookAt(root.Position - flat.Unit * 9 + Vector3.new(0, 7, 0), center)
+        end
+        task.wait(0.15)
+        local p = cam:WorldToViewportPoint(center)
+        return p.X, p.Y
+    end
+
+    local UserInputService = game:GetService("UserInputService")
+
+    local function mine(ore, active)
+        local x, y = aim(ore)
+        if not x then return false end
+
+        local function going()
+            return active() and isAlive(ore) and not Options.AutoFish.Value
+        end
+
+        local started, equipped, seenPrompt, misses = os.clock(), false, false, 0
+        while going() and os.clock() - started < 90 do
+            local _, root = getChar()
+            if not root or distanceTo(ore, root) > 9 then break end
+
+            -- กดค้างหนึ่งรอบ แร่แตกเมื่อไรออกจากลูปทันที
+            while going() and overMenu(x, y) do task.wait(0.2) end
+            if not going() then break end
+            VIM:SendMouseMoveEvent(x, y, game)
+            hold(x, y)
+            local pressedAt = os.clock()
+            while going() and os.clock() - pressedAt < Options.MineHold.Value do
+                task.wait()
+                if overMenu(x, y) then break end
+                if hasPrompt() then seenPrompt = true end
+
+                -- เกมไม่เห็นว่าเมาส์ค้างอยู่ ให้กดใหม่
+                if os.clock() - pressedAt > 0.3
+                    and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+                    break
+                end
+
+                -- ไม่ขึ้นข้อความขุด อาจยังไม่ได้ถืออีเต้อ (ช่อง 5)
+                if not seenPrompt and not equipped and os.clock() - started > 1.5 then
+                    equipped = true
+                    release()
+                    VIM:SendKeyEvent(true, Enum.KeyCode.Five, false, game)
+                    task.wait(0.05)
+                    VIM:SendKeyEvent(false, Enum.KeyCode.Five, false, game)
+                    task.wait(0.4)
+                    break
+                end
+            end
+            release()
+            if not going() then break end
+
+            -- ยังไม่แตก: เล็งใหม่แล้วตีซ้ำ
+            x, y = aim(ore)
+            if not x then break end
+
+            local checkAt = os.clock()
+            while going() and not hasPrompt() and os.clock() - checkAt < 0.5 do task.wait() end
+            if hasPrompt() then
+                seenPrompt, misses = true, 0
+            else
+                misses += 1
+                if misses >= 3 then break end -- ไม่มีข้อความขุดแล้ว ข้ามก้อนนี้
+            end
+        end
+        release()
+        return not isAlive(ore)
+    end
+
+    -- ชื่อแร่จากป้ายของก้อนนั้น ถ้าไม่มีป้ายใช้ชื่อโมเดล
+    local function nameOf(ore)
+        for _, container in ipairs({ ore, playerGui, workspace }) do
+            for _, gui in ipairs(container:GetDescendants()) do
+                if gui:IsA("BillboardGui") then
+                    local target = gui.Adornee or gui.Parent
+                    if target and (target == ore or target:IsDescendantOf(ore)) then
+                        for _, t in ipairs(gui:GetDescendants()) do
+                            if t:IsA("TextLabel") and t.Text:find("แร่") then
+                                local name = t.Text:gsub("<[^>]->", ""):match("[^\n]*")
+                                name = name:gsub("[%d%%/%(%)%[%]:,%.]", ""):gsub("HP", "")
+                                name = name:match("^%s*(.-)%s*$")
+                                if name ~= "" then return name end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return ore.Name
+    end
+
+    local function mineLoop(id)
+        local function active() return mining and id == mineRun and not Fluent.Unloaded end
+        local warned, learnedAt = 0, 0
+        while active() do
+            -- เปิดตกปลาเมื่อไร ให้ปิดขุดแร่
+            if Options.AutoFish.Value then Options.AutoMine:SetValue(false) break end
+            if not next(oreTypes) or os.clock() - learnedAt > 4 then
+                learnedAt = os.clock()
+                learnOre()
+            end
+            local ore = findNearestOre()
+            local reached, switched = false, false
+            if ore then reached, switched = walkTo(ore, active) end
+            if not ore then
+                if os.clock() - warned > 10 then
+                    warned = os.clock()
+                    Fluent:Notify({ Title = "ขุดแร่", Content = next(oreTypes) and "ไม่พบแร่ในระยะ"
+                        or "ยืนติดแร่ให้ป้ายชื่อขึ้นก่อน", Duration = 4 })
+                end
+                task.wait(1)
+            elseif switched then
+                print("[AutoMine] เจอแร่ใกล้กว่า เปลี่ยนเป้าหมาย")
+            elseif reached then
+                local name = nameOf(ore) -- อ่านก่อนขุด เพราะป้ายหายเมื่อแร่แตก
+                if mine(ore, active) then
+                    oreCount[name] = (oreCount[name] or 0) + 1
+                    print("[AutoMine] ขุดหมดแล้ว:", name)
+                    skipped[ore] = math.huge -- แตกแล้ว ไม่ต้องเลือกซ้ำทันที
+                elseif active() and isAlive(ore) then
+                    skipped[ore] = os.clock() + 10
+                end
+            elseif active() and isAlive(ore) then
+                skipped[ore] = os.clock() + 10 -- ไปไม่ถึง ข้ามไปก่อน
+            end
+            task.wait() -- หาก้อนถัดไปทันที
+        end
+    end
+
+    local AutoMine = Sections.Mine:AddToggle("AutoMine", { Title = "ขุดแร่ออโต้", Default = false })
+    AutoMine:OnChanged(function()
+        mining = Options.AutoMine.Value
+        mineRun += 1
+        release()
+        if not mining then return end
+        if Options.AutoFish.Value then Options.AutoFish:SetValue(false) end -- ใช้เมาส์ร่วมกันไม่ได้
+        local id = mineRun
+
+        -- เฝ้ากระเป๋าแยกจากลูปขุด จึงหยุดได้ทุกจังหวะ
+        task.spawn(function()
+            while mining and id == mineRun and not Fluent.Unloaded do
+                local full = Options.StopMineWhenFull.Value and findBagFull()
+                if full and id == mineRun then
+                    print("[AutoMine] กระเป๋าเต็ม:", full)
+                    Options.AutoMine:SetValue(false)
+                    Fluent:Notify({ Title = "กระเป๋าเต็ม", Content = "หยุดขุดแร่แล้ว", Duration = 8 })
+                    break
+                end
+                task.wait(0.3)
+            end
+        end)
+
+        task.delay(1, function()
+            while mining and id == mineRun and not Fluent.Unloaded do
+                local ok, err = pcall(mineLoop, id)
+                if not ok then
+                    warn("[AutoMine] error:", err)
+                    release()
+                end
+                task.wait(1)
+            end
+        end)
+    end)
+
+    Sections.Mine:AddToggle("StopMineWhenFull", { Title = "หยุดขุดแร่เมื่อกระเป๋าเต็ม", Default = true })
+
+    Sections.Mine:AddButton({
+        Title = "จำแร่ก้อนที่ยืนอยู่",
+        Description = "กดตอนป้ายชื่อแร่ขึ้น (กดซ้ำกับแร่ชนิดอื่นได้)",
+        Callback = function()
+            if not learnOre() then
+                Fluent:Notify({ Title = "ขุดแร่", Content = "ไม่เจอป้ายหรือเส้นขอบแร่ใกล้ตัว", Duration = 4 })
+            end
+        end
+    })
+
+    Sections.Mine:AddSlider("MineDistance", { Title = "ระยะยืนขุด (น้อย = ชิดแร่)", Default = 1.5, Min = 0.5, Max = 6,
+        Rounding = 1, Callback = function(v) standDist = v end })
+
+    Sections.Mine:AddSlider("MineRadius", { Title = "รัศมีหาแร่", Default = 150, Min = 30, Max = 500, Rounding = 0,
+        Callback = function(v) searchRadius = v end })
+
+    Sections.Mine:AddToggle("MineCamLock", { Title = "ล็อคจอไปที่แร่ (ตอนขุด)", Default = true })
+
+    Sections.Mine:AddSlider("MineHold", { Title = "กดค้างต่อรอบ (วินาที)", Default = 5, Min = 1, Max = 20,
+        Rounding = 1 })
+end
+
+-- ===== แผงสถานะ =====
+do
+    -- หาตัวเลขกระเป๋า เช่น 12/50 (ใช้ป้ายที่แสดงอยู่ก่อน ถ้าปิดกระเป๋าใช้ป้ายที่ซ่อน)
+    local function readBag()
+        local hidden
+        for _, o in ipairs(playerGui:GetDescendants()) do
+            if o:IsA("TextLabel") then
+                local text = o.Text:gsub("<[^>]->", ""):gsub(",", "")
+                local n, m = text:match("(%d+)%s*/%s*(%d+)")
+                if n then
+                    local isBag = text:find("กระเป๋า") ~= nil
+                    local p = o
+                    while not isBag and p and p ~= playerGui do
+                        local name = p.Name:lower()
+                        isBag = name:find("bag") ~= nil or name:find("inventory") ~= nil
+                        p = p.Parent
+                    end
+                    if isBag and tonumber(m) > 0 then
+                        if isShown(o) then return tonumber(n), tonumber(m) end
+                        hidden = hidden or { tonumber(n), tonumber(m) }
+                    end
+                end
+            end
+        end
+        if hidden then return hidden[1], hidden[2] end
+    end
+
+    local function oreText()
+        local names, total = {}, 0
+        for name, count in pairs(oreCount) do
+            table.insert(names, name)
+            total += count
+        end
+        if total == 0 then return "ยังไม่ได้ขุด" end
+        table.sort(names)
+        local lines = {}
+        for _, name in ipairs(names) do
+            table.insert(lines, name .. " : " .. oreCount[name] .. " ก้อน")
+        end
+        table.insert(lines, "รวม : " .. total .. " ก้อน")
+        return table.concat(lines, "\n")
+    end
+
+    Sections.Status:AddButton({ Title = "รีเซ็ตตัวนับแร่", Callback = function() table.clear(oreCount) end })
+
+    task.spawn(function()
+        while not Fluent.Unloaded do
+            local ok, err = pcall(function()
+                local n, m = readBag()
+                bagLabel:SetDesc(n and ("ไอเทม " .. n .. " / " .. m .. "  (ว่าง " .. math.max(m - n, 0) .. ")")
+                    or "อ่านไม่ได้ ลองเปิดกระเป๋าในเกมหนึ่งครั้ง")
+                oreLabel:SetDesc(oreText())
+            end)
+            if not ok then warn("[Status] error:", err) end
+            task.wait(1)
+        end
+    end)
+end
+
+-- ===== โหลดรูปที่สคริปต์เดิมบันทึกไว้ในโฟลเดอร์ workspace ของตัวรัน =====
+local function loadSaved(fileName)
+    local getAsset = getcustomasset or getsynasset
+    if not getAsset or not isfile then return "" end
+    local ok, result = pcall(function()
+        return isfile(fileName) and getAsset(fileName) or ""
+    end)
+    return ok and result or ""
+end
+
+-- ===== ภาพพื้นหลัง UI =====
+do
+    local image = loadSaved("darkking_bg.jpg")
+    if image == "" then
+        warn("[DarkHub] ไม่พบไฟล์ darkking_bg.jpg")
+    else
+        local paint = Window.AcrylicPaint.Frame
+        paint.ZIndex = 0 -- ให้พื้นหลังอยู่ใต้ปุ่มและข้อความ
+
+        local bg = Instance.new("ImageLabel")
+        bg.Name = "DarkKingBackground"
+        bg.Size = UDim2.fromScale(1, 1)
+        bg.BackgroundTransparency = 1
+        bg.Image = image
+        bg.ImageTransparency = 0.5
+        bg.ScaleType = Enum.ScaleType.Crop
+        bg.ZIndex = 10
+        bg.Parent = paint
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 8)
+        corner.Parent = bg
+
+        Tabs.Settings:AddSlider("BgTransparency", { Title = "ความจางภาพพื้นหลัง", Default = 0.5,
+            Min = 0, Max = 1, Rounding = 2, Callback = function(v) bg.ImageTransparency = v end })
+    end
+end
+
+-- ============================================================
+-- ===== ESP สัตว์ =====
+-- ============================================================
+do
+local UIS = game:GetService("UserInputService")
+local MAX_DIST = 500
+local KIND = {
+    boar  = { label = "หมูป่า",    color = Color3.fromRGB(60, 255, 120) },
+    tiger = { label = "เสือสมิง?", color = Color3.fromRGB(255, 55, 70) },
+    snake = { label = "งู",        color = Color3.fromRGB(255, 205, 40) },
+    horse = { label = "ม้า",       color = Color3.fromRGB(70, 170, 255) },
+    croc  = { label = "จระเข้",    color = Color3.fromRGB(190, 100, 255) },
+    dog   = { label = "หมา",       color = Color3.fromRGB(240, 240, 240) },
+}
+local show = { boar = true, tiger = true, snake = true, horse = true, croc = true, dog = true }
+local enabled = false
+local animals, boxes, conns = {}, {}, {}
+
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+
+local root = gethui and gethui() or game:GetService("CoreGui")
+local old = root:FindFirstChild("DarkAnimalESP")
+if old then old:Destroy() end
+local gui = new("ScreenGui", { Name = "DarkAnimalESP", ResetOnSpawn = false, IgnoreGuiInset = true }, root)
+
+local function hasWord(name, words)
+    name = name:lower()
+    for _, w in ipairs(words) do
+        if name:find(w, 1, true) then return true end
+    end
+    return false
+end
+
+-- อ่านรูปร่าง: ความยาว ความกว้าง ความสูง และชุด Mesh ที่ใช้
+local function describe(model)
+    local _, size = model:GetBoundingBox()
+    local meshes, list, parts = {}, {}, 0
+    for _, p in ipairs(model:GetDescendants()) do
+        if p:IsA("BasePart") then parts += 1 end
+        local id = (p:IsA("MeshPart") and p.MeshId) or (p:IsA("SpecialMesh") and p.MeshId)
+        if id and id ~= "" and not meshes[id] then
+            meshes[id] = true
+            table.insert(list, id)
+        end
+    end
+    table.sort(list)
+    return {
+        model = model,
+        long = math.max(size.X, size.Z), short = math.min(size.X, size.Z), height = size.Y,
+        parts = parts,
+        sig = #list > 0 and table.concat(list, "|") or ("parts:" .. parts),
+    }
+end
+
+local CROC_WORDS = { "croc", "alligator", "gator", "จระเข้", "จรเข้", "ไอ้เข้" }
+local SNAKE_WORDS = { "snake", "cobra", "python", "งู" }
+
+-- จระเข้: ชื่อตรง หรือ ตัวเตี้ยยาวแต่หนากว่างู
+local function isCroc(a)
+    if hasWord(a.model.Name, CROC_WORDS) then return true end
+    if hasWord(a.model.Name, SNAKE_WORDS) then return false end
+    return a.height >= 1.8 and a.height < 5 and a.long >= 7 and a.long > a.height * 2.2
+end
+
+local function isSnake(a)
+    if hasWord(a.model.Name, SNAKE_WORDS) then return true end
+    if hasWord(a.model.Name, CROC_WORDS) then return false end
+    return a.height < 1.8 and a.long > a.height * 2.5
+end
+
+local function differs(a, b)
+    local function off(x, y) return math.abs(x - y) / math.max(y, 0.1) end
+    return off(a.long, b.long) > 0.35 or off(a.height, b.height) > 0.35
+end
+
+-- ===== นับเฉพาะสิ่งที่เคลื่อนที่ =====
+local firstPos = setmetatable({}, { __mode = "k" })
+local hasMoved = setmetatable({}, { __mode = "k" })
+local movingSig = {} -- แบบโมเดลที่เคยเห็นขยับ (ตัวที่ยืนนิ่งแบบเดียวกันจะขึ้นด้วย)
+
+-- ชนิดที่ผู้ใช้กำหนดเอง
+local learned = {}
+local SAVE = "dark_esp_types.json"
+local Http = game:GetService("HttpService")
+pcall(function()
+    if isfile(SAVE) then learned = Http:JSONDecode(readfile(SAVE)) end
+end)
+
+local function checkMoving(a)
+    local m = a.model
+    local part = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
+    local pos = part and part.Position or m:GetBoundingBox().Position
+    local bone = m:FindFirstChildWhichIsA("Bone", true)
+    if bone then pos = bone.TransformedWorldCFrame.Position end
+    if not firstPos[m] then firstPos[m] = pos end
+    local d = pos - firstPos[m]
+    if Vector3.new(d.X, 0, d.Z).Magnitude > 2 then
+        hasMoved[m] = true
+        movingSig[a.sig] = true
+    end
+    return hasMoved[m] or movingSig[a.sig]
+end
+
+local function isHorse(a, ref)
+    if hasWord(a.model.Name, { "horse", "ม้า" }) then return true end
+    if a.model:FindFirstChildWhichIsA("Seat", true) or a.model:FindFirstChildWhichIsA("VehicleSeat", true) then
+        return true -- ขี่ได้
+    end
+    return ref ~= nil and a.sig ~= ref.sig and a.height > ref.height * 1.4 and a.long > ref.long * 1.2
+end
+
+local function scan()
+    local found, seen = {}, {}
+    for _, o in ipairs(workspace:GetDescendants()) do
+        if o:IsA("Humanoid") or o:IsA("AnimationController") or o:IsA("Bone") then
+            local m = o.Parent
+            if o:IsA("Bone") then m = o:FindFirstAncestorOfClass("Model") end
+            for _, p in ipairs(Players:GetPlayers()) do
+                if m and p.Character and m:IsDescendantOf(p.Character) then m = nil end
+            end
+            if m and m:IsA("Model") and not seen[m] and not Players:GetPlayerFromCharacter(m)
+                and not (o:IsA("Humanoid") and o.Health <= 0) then
+                seen[m] = true
+                local a = describe(m)
+                -- ข้าม NPC ที่เป็นคน (มีหัวและลำตัว แถมตัวตั้งสูง)
+                local human = m:FindFirstChild("Head")
+                    and (m:FindFirstChild("Torso") or m:FindFirstChild("UpperTorso"))
+                    and a.height > a.long
+                if not human and a.parts > 0 and not hasWord(m.Name, { "tree", "ต้นไม้", "bush", "plant" })
+                    and (checkMoving(a) or hasWord(m.Name, { "snake", "cobra", "python", "งู" })) then
+                    table.insert(found, a)
+                end
+            end
+        end
+    end
+
+    -- ตัดโมเดลที่ซ้อนอยู่ในสัตว์ตัวอื่น (กันกรอบซ้ำ)
+    for i = #found, 1, -1 do
+        for _, other in ipairs(found) do
+            if found[i].model:IsDescendantOf(other.model) then
+                table.remove(found, i)
+                break
+            end
+        end
+    end
+
+    -- หาฝูงส่วนใหญ่ (หมูป่า) = รูปแบบ Mesh ที่ซ้ำกันมากที่สุด
+    local count, best, ref = {}, 1, nil
+    for _, a in ipairs(found) do
+        if not isSnake(a) and not isCroc(a) then
+            count[a.sig] = (count[a.sig] or 0) + 1
+            if count[a.sig] > best then best, ref = count[a.sig], a end
+        end
+    end
+
+    for _, a in ipairs(found) do
+        if learned[a.sig] then
+            a.kind = learned[a.sig]
+        elseif isCroc(a) then
+            a.kind = "croc"
+        elseif isSnake(a) then
+            a.kind = "snake"
+        elseif hasWord(a.model.Name, { "tiger", "เสือ", "สมิง" }) then
+            a.kind = "tiger"
+        elseif hasWord(a.model.Name, { "boar", "หมู" }) then
+            a.kind = "boar"
+        elseif hasWord(a.model.Name, { "dog", "puppy", "หมา", "สุนัข" }) then
+            a.kind = "dog"
+        elseif isHorse(a, ref) then
+            a.kind = "horse"
+        elseif ref and a.sig ~= ref.sig and a.height < ref.height * 0.85 then
+            a.kind = "dog" -- ตัวเล็กกว่าหมูป่าชัดเจน
+        elseif ref then
+            a.kind = (a.sig == ref.sig and not differs(a, ref)) and "boar" or "tiger"
+        end -- ถ้ายังไม่มีฝูงให้เทียบ จะไม่เดา
+    end
+    animals = found
+end
+
+-- ===== กรอบเล็กพอดีตัว =====
+local function makeBox()
+    local frame = new("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false }, gui)
+    local stroke = new("UIStroke", { Thickness = 1, Transparency = 0.6 }, frame)
+    local corners = {}
+    for _, x in ipairs({ 0, 1 }) do
+        for _, y in ipairs({ 0, 1 }) do
+            for _, size in ipairs({ UDim2.new(0.22, 0, 0, 2), UDim2.new(0, 2, 0.22, 0) }) do
+                table.insert(corners, new("Frame", { BorderSizePixel = 0, Size = size,
+                    AnchorPoint = Vector2.new(x, y), Position = UDim2.fromScale(x, y) }, frame))
+            end
+        end
+    end
+    local tag = new("TextLabel", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, -2),
+        Size = UDim2.fromOffset(100, 12), BackgroundTransparency = 1, Font = Enum.Font.GothamBold,
+        TextSize = 10, TextStrokeTransparency = 0.3 }, frame)
+    return { frame = frame, stroke = stroke, corners = corners, tag = tag }
+end
+
+-- คิดกรอบจากชิ้นส่วนที่มองเห็นเท่านั้น (ไม่รวมฮิตบ็อกซ์ล่องหน)
+local function screenBox(model, cam)
+    local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+    local sum, n = Vector3.zero, 0
+    for _, part in ipairs(model:GetDescendants()) do
+        if part:IsA("BasePart") and part.Transparency < 0.95 and part.Name ~= "HumanoidRootPart" then
+            local cf, size = part.CFrame, part.Size
+            sum, n = sum + cf.Position, n + 1
+            for _, x in ipairs({ -0.5, 0.5 }) do
+                for _, y in ipairs({ -0.5, 0.5 }) do
+                    for _, z in ipairs({ -0.5, 0.5 }) do
+                        local p = cam:WorldToViewportPoint(cf * (size * Vector3.new(x, y, z)))
+                        if p.Z <= 0 then return nil end
+                        minX, minY = math.min(minX, p.X), math.min(minY, p.Y)
+                        maxX, maxY = math.max(maxX, p.X), math.max(maxY, p.Y)
+                    end
+                end
+            end
+        end
+    end
+    local view = cam.ViewportSize
+    if n == 0 or maxX < 0 or maxY < 0 or minX > view.X or minY > view.Y then return nil end
+    return minX, minY, maxX - minX, maxY - minY, sum / n
+end
+
+table.insert(conns, RunService.RenderStepped:Connect(function()
+    local cam = workspace.CurrentCamera
+    local used = 0
+    if enabled then
+        for _, a in ipairs(animals) do
+            if a.kind and show[a.kind] and a.model:IsDescendantOf(workspace) then
+                local x, y, w, h, pos = screenBox(a.model, cam)
+                local char = player.Character
+                local from = char and char:FindFirstChild("HumanoidRootPart")
+                local dist = x and (pos - (from and from.Position or cam.CFrame.Position)).Magnitude
+                if x and dist <= MAX_DIST then
+                    used += 1
+                    local b = boxes[used] or makeBox()
+                    boxes[used] = b
+                    local info = KIND[a.kind]
+                    b.frame.Position = UDim2.fromOffset(x, y)
+                    b.frame.Size = UDim2.fromOffset(w, h)
+                    b.frame.Visible = true
+                    b.stroke.Color = info.color
+                    for _, c in ipairs(b.corners) do c.BackgroundColor3 = info.color end
+                    b.tag.Text = string.format("%s  %dm", info.label, dist)
+                    b.tag.TextColor3 = info.color
+                end
+            end
+        end
+    end
+    for i = used + 1, #boxes do boxes[i].frame.Visible = false end
+end))
+
+-- กด V ที่สัตว์เพื่อวนชนิด: หมูป่า > เสือสมิง > งู > ม้า > จระเข้ > หมา > ไม่แสดง > อัตโนมัติ
+local NEXT = { boar = "tiger", tiger = "snake", snake = "horse", horse = "croc", croc = "dog", dog = "hide", hide = "auto" }
+table.insert(conns, UIS.InputBegan:Connect(function(input, used)
+    if used or not enabled or input.KeyCode ~= Enum.KeyCode.V then return end
+    local mouse, cam = UIS:GetMouseLocation(), workspace.CurrentCamera
+    local target, best = nil, math.huge
+    for _, a in ipairs(animals) do
+        if a.model.Parent then
+            local x, y, w, h = screenBox(a.model, cam)
+            if x and mouse.X >= x and mouse.X <= x + w and mouse.Y >= y and mouse.Y <= y + h
+                and w * h < best then
+                target, best = a, w * h
+            end
+        end
+    end
+    if not target then return end
+    local kind = NEXT[learned[target.sig] or target.kind] or "boar"
+    learned[target.sig] = kind ~= "auto" and kind or nil
+    for _, a in ipairs(animals) do
+        if a.sig == target.sig then a.kind = learned[a.sig] or a.kind end
+    end
+    print("[ESP] ตั้ง " .. target.model.Name .. " = " .. kind)
+    pcall(function() writefile(SAVE, Http:JSONEncode(learned)) end)
+end))
+
+-- ----- เมนูในแท็บ ESP -----
+local General = Tabs.Esp:AddSection("การแสดงผล")
+General:AddToggle("EspEnabled", { Title = "เปิด ESP สัตว์", Default = false })
+Options.EspEnabled:OnChanged(function() enabled = Options.EspEnabled.Value end)
+General:AddSlider("EspDistance", { Title = "ระยะมองเห็นสูงสุด (เมตร)", Default = 500, Min = 50, Max = 1000,
+    Rounding = 0, Callback = function(v) MAX_DIST = v end })
+
+local Types = Tabs.Esp:AddSection("เลือกสัตว์ที่ต้องการแสดง")
+for _, item in ipairs({
+    { "boar", "หมูป่า (กรอบเขียว)" }, { "tiger", "เสือสมิง (กรอบแดง)" }, { "snake", "งู (กรอบเหลือง)" },
+    { "croc", "จระเข้ (กรอบม่วง)" }, { "horse", "ม้า (กรอบฟ้า)" }, { "dog", "หมา (กรอบขาว)" },
+}) do
+    local key, title = item[1], item[2]
+    local id = "Esp_" .. key
+    Types:AddToggle(id, { Title = title, Default = true })
+    Options[id]:OnChanged(function() show[key] = Options[id].Value end)
+end
+
+local Tools = Tabs.Esp:AddSection("แก้ชนิดที่เดาผิด")
+Tools:AddParagraph({ Title = "วิธีใช้", Content = "ชี้เมาส์ที่สัตว์ในกรอบ แล้วกด V เพื่อเปลี่ยนชนิด" })
+Tools:AddButton({ Title = "ล้างชนิดที่กำหนดเอง", Callback = function()
+    table.clear(learned)
+    pcall(function() writefile(SAVE, "{}") end)
+    Fluent:Notify({ Title = "ESP", Content = "ล้างแล้ว", Duration = 3 })
+end })
+Tools:AddButton({ Title = "พิมพ์ข้อมูลสัตว์ (F9)", Callback = function()
+    print("[ESP] พบสัตว์ " .. #animals .. " ตัว")
+    for _, a in ipairs(animals) do
+        print(string.format("%s | %s | ยาว %.1f กว้าง %.1f สูง %.1f | ชิ้นส่วน %d",
+            a.model:GetFullName(), a.kind or "ยังไม่รู้", a.long, a.short, a.height, a.parts))
+    end
+end })
+
+-- สแกนเฉพาะตอนเปิด ESP และเก็บกวาดเมื่อปิดสคริปต์
+task.spawn(function()
+    local scanAt = 0
+    while not Fluent.Unloaded do
+        if enabled and os.clock() - scanAt > 1.5 then
+            scanAt = os.clock()
+            local ok, err = pcall(scan)
+            if not ok then warn("[ESP] error:", err) end
+        end
+        task.wait(0.3)
+    end
+    for _, c in ipairs(conns) do c:Disconnect() end
+    gui:Destroy()
+end)
+end
+
+SaveManager:SetLibrary(Fluent)
+InterfaceManager:SetLibrary(Fluent)
+SaveManager:IgnoreThemeSettings()
+SaveManager:SetIgnoreIndexes({})
+InterfaceManager:SetFolder("FluentScriptHub")
+SaveManager:SetFolder("FluentScriptHub/specific-game")
+InterfaceManager:BuildInterfaceSection(Tabs.Settings)
+SaveManager:BuildConfigSection(Tabs.Settings)
+
+Window:SelectTab(1)
+
+Fluent:Notify({
+    Title = "DARK HUB",
+    Content = "The script has been loaded.",
+    Duration = 8
+})
+
+-- ===== ปุ่มกลมลอย กดเพื่อย่อ/เปิด UI =====
+do
+    local UIS = game:GetService("UserInputService")
+    local logo = loadSaved("darkking_logo.jpg")
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "DarkHubToggle"
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 999
+    -- เลี่ยง PlayerGui เพื่อไม่ให้ระบบตกปลาสแกนเจอรูปนี้
+    local ok = pcall(function() gui.Parent = gethui and gethui() or game:GetService("CoreGui") end)
+    if not ok then gui.Parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui") end
+
+    local button = Instance.new("ImageButton")
+    button.Size = UDim2.fromOffset(64, 64)
+    button.Position = UDim2.new(0, 20, 0.5, -32)
+    button.BackgroundColor3 = Color3.new(0, 0, 0)
+    button.AutoButtonColor = false
+    button.Image = logo
+    button.Visible = false
+    button.Parent = gui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(1, 0)
+    corner.Parent = button
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(0, 120, 255)
+    stroke.Thickness = 2
+    stroke.Parent = button
+
+    if logo == "" then -- หารูปไม่เจอ ใช้ตัวอักษรแทน
+        local text = Instance.new("TextLabel")
+        text.Size = UDim2.fromScale(1, 1)
+        text.BackgroundTransparency = 1
+        text.Font = Enum.Font.GothamBlack
+        text.Text = "DK"
+        text.TextColor3 = Color3.fromRGB(0, 140, 255)
+        text.TextSize = 24
+        text.Parent = button
+        warn("[DarkHub] โหลดรูปปุ่มไม่ได้")
+    end
+
+    -- ลากย้ายได้ ถ้าไม่ได้ลากถือว่ากด
+    local dragInput, dragStart, startPos, moved
+    button.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput, dragStart, startPos, moved = input, input.Position, button.Position, false
+        end
+    end)
+
+    local moveConn = UIS.InputChanged:Connect(function(input)
+        if not dragInput then return end
+        local isMouse = dragInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseMovement
+        if not (isMouse or input == dragInput) then return end
+        local delta = input.Position - dragStart
+        if delta.Magnitude > 6 then moved = true end
+        if moved then
+            button.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+
+    local endConn = UIS.InputEnded:Connect(function(input)
+        if not dragInput then return end
+        if input ~= dragInput and input.UserInputType ~= dragInput.UserInputType then return end
+        dragInput = nil
+
+        -- เปิด UI เฉพาะเมื่อกดลงบนปุ่ม ไม่ได้ลาก และปล่อยบนปุ่ม (แค่ชี้จะไม่เปิด)
+        local pos, corner0, size = input.Position, button.AbsolutePosition, button.AbsoluteSize
+        local over = pos.X >= corner0.X and pos.X <= corner0.X + size.X
+            and pos.Y >= corner0.Y and pos.Y <= corner0.Y + size.Y
+        if not moved and over and button.Visible and Window.Minimized then Window:Minimize() end
+    end)
+
+    -- โชว์ปุ่มเฉพาะตอน UI ถูกย่อ (ทั้งกดปุ่มย่อและกด LeftControl)
+    local function refresh() button.Visible = not Window.Root.Visible end
+    Window.Root:GetPropertyChangedSignal("Visible"):Connect(refresh)
+    refresh()
+
+    -- ปิด UI แล้วลบปุ่มด้วย
+    task.spawn(function()
+        while not Fluent.Unloaded do task.wait(0.5) end
+        moveConn:Disconnect()
+        endConn:Disconnect()
+        gui:Destroy()
+    end)
+end
+
+SaveManager:LoadAutoloadConfig()
