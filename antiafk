@@ -1,186 +1,1018 @@
--- Anti AFK UI (LocalScript)
+
+--========================================================
+-- DARK BOOST FPS V2 | EXTREME OPTIMIZER
+-- Client-side graphics optimization
+--========================================================
+
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
-local VirtualUser = game:GetService("VirtualUser")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
 
 local player = Players.LocalPlayer
-local parent = (gethui and gethui()) or player:WaitForChild("PlayerGui")
+local parent = player:WaitForChild("PlayerGui")
 
-local old = parent:FindFirstChild("AntiAFK_UI")
+local old = parent:FindFirstChild("DARK_BOOST_FPS")
 if old then old:Destroy() end
 
-local ON_COLOR = Color3.fromRGB(46, 204, 113)
-local OFF_COLOR = Color3.fromRGB(231, 76, 60)
-local GRAY = Color3.fromRGB(170, 170, 185)
+--========================================================
+-- CONFIG
+--========================================================
 
-local enabled, closing = false, false
-local startTime, blocked = 0, 0
+local CONFIG = {
+    ScanBatch = 150,
+    UpdateInterval = 0.5,
+    MinScale = 0.65,
+    MaxScale = 1,
+
+    DisableShadows = true,
+    DisableParticles = true,
+    DisableLights = true,
+    DisablePostEffects = true,
+    DisableTextures = true,
+    SimplifyMaterials = true,
+    OptimizeTerrain = true,
+}
+
+local COLORS = {
+    Background = Color3.fromRGB(13, 16, 24),
+    Card = Color3.fromRGB(23, 28, 40),
+    Accent = Color3.fromRGB(0, 170, 255),
+    White = Color3.fromRGB(240, 245, 255),
+    Gray = Color3.fromRGB(145, 155, 175),
+    Green = Color3.fromRGB(46, 204, 113),
+    Red = Color3.fromRGB(231, 76, 60),
+    Yellow = Color3.fromRGB(255, 190, 60),
+}
+
+local enabled = false
+local minimized = false
+local busy = false
+local destroyed = false
+
+local original = {}
 local connections = {}
 
+local optimizedCount = 0
+local failedCount = 0
+local lastUpdate = 0
+
+--========================================================
+-- UTILITIES
+--========================================================
+
 local function new(class, props, par)
-	local obj = Instance.new(class)
-	for k, v in pairs(props) do obj[k] = v end
-	obj.Parent = par
-	return obj
+    local obj = Instance.new(class)
+
+    for k, v in pairs(props) do
+        obj[k] = v
+    end
+
+    obj.Parent = par
+    return obj
 end
 
-local function tween(obj, t, props, style, dir)
-	local tw = TweenService:Create(obj, TweenInfo.new(t, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
-	tw:Play()
-	return tw
+local function corner(obj, radius)
+    new("UICorner", {
+        CornerRadius = UDim.new(0, radius)
+    }, obj)
 end
 
-local gui = new("ScreenGui", {Name = "AntiAFK_UI", ResetOnSpawn = false}, parent)
+local function tween(obj, duration, props)
+    local tw = TweenService:Create(
+        obj,
+        TweenInfo.new(
+            duration,
+            Enum.EasingStyle.Quad,
+            Enum.EasingDirection.Out
+        ),
+        props
+    )
 
-local function makeSound(file, speed)
-	return new("Sound", {SoundId = "rbxasset://sounds/" .. file, PlaybackSpeed = speed, Volume = 0.8}, gui)
+    tw:Play()
+    return tw
 end
-local onSound = makeSound("electronicpingshort.wav", 1.3)
-local offSound = makeSound("electronicpingshort.wav", 0.7)
-local clickSound = makeSound("clickfast.wav", 1)
+
+local function addConnection(connection)
+    table.insert(connections, connection)
+    return connection
+end
+
+--========================================================
+-- CHARACTER PROTECTION
+--========================================================
+
+local function isCharacterObject(obj)
+
+    for _, target in ipairs(Players:GetPlayers()) do
+
+        local character = target.Character
+
+        if character and obj:IsDescendantOf(character) then
+            return true
+        end
+
+    end
+
+    return false
+end
+
+--========================================================
+-- PROPERTY SAVE / RESTORE
+--========================================================
+
+local function saveProperty(obj, property)
+
+    if not original[obj] then
+        original[obj] = {}
+    end
+
+    if original[obj][property] ~= nil then
+        return true
+    end
+
+    local ok, value = pcall(function()
+        return obj[property]
+    end)
+
+    if ok then
+        original[obj][property] = value
+        return true
+    end
+
+    return false
+end
+
+local function changeProperty(obj, property, value)
+
+    if not saveProperty(obj, property) then
+        return false
+    end
+
+    local ok = pcall(function()
+        obj[property] = value
+    end)
+
+    if ok then
+        return true
+    end
+
+    return false
+end
+
+local function restoreAll()
+
+    for obj, properties in pairs(original) do
+
+        if obj and obj.Parent then
+
+            for property, value in pairs(properties) do
+
+                pcall(function()
+                    obj[property] = value
+                end)
+
+            end
+
+        end
+
+    end
+
+    table.clear(original)
+
+end
+
+--========================================================
+-- OPTIMIZATION ENGINE
+--========================================================
+
+local function optimizeObject(obj)
+
+    if not enabled or destroyed then return end
+    if isCharacterObject(obj) then return end
+
+    local changed = false
+
+    -- PARTS
+    if obj:IsA("BasePart") then
+
+        if CONFIG.DisableShadows then
+            changed = changeProperty(
+                obj,
+                "CastShadow",
+                false
+            ) or changed
+        end
+
+        if CONFIG.SimplifyMaterials then
+            changed = changeProperty(
+                obj,
+                "Material",
+                Enum.Material.SmoothPlastic
+            ) or changed
+
+            changed = changeProperty(
+                obj,
+                "Reflectance",
+                0
+            ) or changed
+        end
+
+    -- TEXTURES
+    elseif obj:IsA("Decal") or obj:IsA("Texture") then
+
+        if CONFIG.DisableTextures then
+
+            changed = changeProperty(
+                obj,
+                "Transparency",
+                1
+            ) or changed
+
+        end
+
+    -- PARTICLES
+    elseif obj:IsA("ParticleEmitter")
+        or obj:IsA("Trail")
+        or obj:IsA("Beam")
+        or obj:IsA("Fire")
+        or obj:IsA("Smoke")
+        or obj:IsA("Sparkles") then
+
+        if CONFIG.DisableParticles then
+
+            changed = changeProperty(
+                obj,
+                "Enabled",
+                false
+            ) or changed
+
+        end
+
+    -- LIGHTS
+    elseif obj:IsA("PointLight")
+        or obj:IsA("SpotLight")
+        or obj:IsA("SurfaceLight") then
+
+        if CONFIG.DisableLights then
+
+            changed = changeProperty(
+                obj,
+                "Enabled",
+                false
+            ) or changed
+
+        end
+
+    -- POST PROCESSING
+    elseif obj:IsA("PostEffect") then
+
+        if CONFIG.DisablePostEffects then
+
+            changed = changeProperty(
+                obj,
+                "Enabled",
+                false
+            ) or changed
+
+        end
+
+    -- ATMOSPHERE
+    elseif obj:IsA("Atmosphere") then
+
+        if CONFIG.DisablePostEffects then
+
+            changed = changeProperty(
+                obj,
+                "Density",
+                0
+            ) or changed
+
+            changed = changeProperty(
+                obj,
+                "Haze",
+                0
+            ) or changed
+
+            changed = changeProperty(
+                obj,
+                "Glare",
+                0
+            ) or changed
+
+        end
+
+    -- CLOUDS
+    elseif obj:IsA("Clouds") then
+
+        changed = changeProperty(
+            obj,
+            "Enabled",
+            false
+        ) or changed
+
+    end
+
+    if changed then
+        optimizedCount += 1
+    else
+        failedCount += 1
+    end
+
+end
+
+--========================================================
+-- LIGHTING OPTIMIZER
+--========================================================
+
+local function optimizeLighting()
+
+    if CONFIG.DisableShadows then
+        changeProperty(
+            Lighting,
+            "GlobalShadows",
+            false
+        )
+    end
+
+    changeProperty(
+        Lighting,
+        "FogStart",
+        0
+    )
+
+    changeProperty(
+        Lighting,
+        "FogEnd",
+        1000000
+    )
+
+    changeProperty(
+        Lighting,
+        "EnvironmentDiffuseScale",
+        0
+    )
+
+    changeProperty(
+        Lighting,
+        "EnvironmentSpecularScale",
+        0
+    )
+
+    for _, obj in ipairs(Lighting:GetChildren()) do
+        optimizeObject(obj)
+    end
+
+end
+
+--========================================================
+-- TERRAIN OPTIMIZER
+--========================================================
+
+local function optimizeTerrain()
+
+    if not CONFIG.OptimizeTerrain then return end
+
+    local terrain = Workspace:FindFirstChildOfClass("Terrain")
+    if not terrain then return end
+
+    changeProperty(
+        terrain,
+        "Decoration",
+        false
+    )
+
+    changeProperty(
+        terrain,
+        "WaterWaveSize",
+        0
+    )
+
+    changeProperty(
+        terrain,
+        "WaterWaveSpeed",
+        0
+    )
+
+    changeProperty(
+        terrain,
+        "WaterReflectance",
+        0
+    )
+
+    changeProperty(
+        terrain,
+        "WaterTransparency",
+        1
+    )
+
+end
+
+--========================================================
+-- BATCH SCAN
+--========================================================
+
+local scanGeneration = 0
+
+local function scanWorkspace()
+
+    scanGeneration += 1
+
+    local currentGeneration = scanGeneration
+    local objects = Workspace:GetDescendants()
+
+    for i = 1, #objects, CONFIG.ScanBatch do
+
+        if not enabled or destroyed then
+            return
+        end
+
+        if currentGeneration ~= scanGeneration then
+            return
+        end
+
+        local last = math.min(
+            i + CONFIG.ScanBatch - 1,
+            #objects
+        )
+
+        for j = i, last do
+
+            if not enabled then return end
+
+            optimizeObject(objects[j])
+
+        end
+
+        task.wait()
+
+    end
+
+end
+
+--========================================================
+-- SMART OPTIMIZER
+--========================================================
+
+local function startSmartOptimizer()
+
+    addConnection(
+        Workspace.DescendantAdded:Connect(function(obj)
+
+            if not enabled or destroyed then return end
+
+            task.defer(function()
+
+                if enabled and obj.Parent then
+                    optimizeObject(obj)
+                end
+
+            end)
+
+        end)
+    )
+
+    addConnection(
+        Lighting.ChildAdded:Connect(function(obj)
+
+            if not enabled or destroyed then return end
+
+            task.defer(function()
+
+                if enabled and obj.Parent then
+                    optimizeObject(obj)
+                end
+
+            end)
+
+        end)
+    )
+
+end
+
+--========================================================
+-- BOOST CONTROL
+--========================================================
+
+local function activateBoost()
+
+    if busy or enabled then return end
+
+    busy = true
+    enabled = true
+
+    optimizedCount = 0
+    failedCount = 0
+
+    optimizeLighting()
+    optimizeTerrain()
+
+    task.spawn(scanWorkspace)
+
+    busy = false
+
+end
+
+local function deactivateBoost()
+
+    if busy or not enabled then return end
+
+    busy = true
+    enabled = false
+
+    scanGeneration += 1
+
+    restoreAll()
+
+    optimizedCount = 0
+    failedCount = 0
+
+    busy = false
+
+end
+
+--========================================================
+-- UI
+--========================================================
+
+local gui = new("ScreenGui", {
+    Name = "DARK_BOOST_FPS",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = false,
+}, parent)
 
 local main = new("Frame", {
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.fromScale(0.5, 0.65),
-	Size = UDim2.fromOffset(260, 165),
-	BackgroundColor3 = Color3.fromRGB(22, 22, 30),
-	Active = true,
+    Name = "Main",
+    Size = UDim2.fromOffset(290, 280),
+    Position = UDim2.fromScale(0.5, 0.5),
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    BackgroundColor3 = COLORS.Background,
+    BorderSizePixel = 0,
+    Active = true,
 }, gui)
-new("UICorner", {CornerRadius = UDim.new(0, 14)}, main)
-local scale = new("UIScale", {Scale = 0}, main)
-local stroke = new("UIStroke", {Thickness = 2.5, Color = Color3.new(1, 1, 1)}, main)
-local gradient = new("UIGradient", {
-	Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 200, 255)),
-		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(170, 80, 255)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 80, 170)),
-	}),
-}, stroke)
 
-local function label(text, y, size, color)
-	return new("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(0, y),
-		Size = UDim2.new(1, 0, 0, 22),
-		Font = Enum.Font.GothamBold,
-		Text = text,
-		TextSize = size,
-		TextColor3 = color,
-	}, main)
+corner(main, 13)
+
+new("UIStroke", {
+    Color = COLORS.Accent,
+    Thickness = 1.5,
+    Transparency = 0.15,
+}, main)
+
+local uiScale = new("UIScale", {
+    Scale = 1
+}, main)
+
+--========================================================
+-- RESPONSIVE
+--========================================================
+
+local cameraConnection
+
+local function updateScale()
+
+    local camera = Workspace.CurrentCamera
+    if not camera then return end
+
+    local viewport = camera.ViewportSize
+
+    local factor = math.min(
+        viewport.X / 380,
+        viewport.Y / 310,
+        1
+    )
+
+    factor = math.clamp(
+        factor,
+        CONFIG.MinScale,
+        CONFIG.MaxScale
+    )
+
+    tween(uiScale, 0.2, {
+        Scale = factor
+    })
+
 end
 
-label("ANTI AFK", 14, 20, Color3.new(1, 1, 1))
-local status = label("", 45, 15, OFF_COLOR)
-local timer = label("", 68, 13, GRAY)
+local function connectCamera()
 
-local button = new("TextButton", {
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0, 125),
-	Size = UDim2.fromOffset(210, 44),
-	AutoButtonColor = false,
-	Font = Enum.Font.GothamBold,
-	TextColor3 = Color3.new(1, 1, 1),
-	TextSize = 17,
+    if cameraConnection then
+        cameraConnection:Disconnect()
+    end
+
+    local camera = Workspace.CurrentCamera
+    if not camera then return end
+
+    cameraConnection =
+        camera:GetPropertyChangedSignal("ViewportSize"):Connect(
+            updateScale
+        )
+
+    updateScale()
+
+end
+
+connectCamera()
+
+addConnection(
+    Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(
+        connectCamera
+    )
+)
+
+--========================================================
+-- HEADER
+--========================================================
+
+local header = new("Frame", {
+    Size = UDim2.new(1, 0, 0, 43),
+    BackgroundColor3 = COLORS.Card,
+    BorderSizePixel = 0,
 }, main)
-new("UICorner", {CornerRadius = UDim.new(0, 10)}, button)
-local btnScale = new("UIScale", {}, button)
+
+corner(header, 13)
+
+local title = new("TextLabel", {
+    Position = UDim2.fromOffset(13, 0),
+    Size = UDim2.new(1, -100, 1, 0),
+    BackgroundTransparency = 1,
+    Text = "DARK BOOST FPS",
+    TextColor3 = COLORS.White,
+    Font = Enum.Font.GothamBold,
+    TextSize = 15,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, header)
+
+local minimize = new("TextButton", {
+    Position = UDim2.new(1, -68, 0, 7),
+    Size = UDim2.fromOffset(27, 29),
+    BackgroundColor3 = Color3.fromRGB(40, 45, 60),
+    Text = "-",
+    TextColor3 = COLORS.White,
+    Font = Enum.Font.GothamBold,
+    TextSize = 19,
+    AutoButtonColor = false,
+}, header)
+
+corner(minimize, 6)
 
 local close = new("TextButton", {
-	Position = UDim2.new(1, -30, 0, 8),
-	Size = UDim2.fromOffset(22, 22),
-	BackgroundTransparency = 1,
-	Font = Enum.Font.GothamBold,
-	Text = "X",
-	TextColor3 = GRAY,
-	TextSize = 14,
+    Position = UDim2.new(1, -35, 0, 7),
+    Size = UDim2.fromOffset(27, 29),
+    BackgroundColor3 = Color3.fromRGB(60, 35, 40),
+    Text = "X",
+    TextColor3 = COLORS.Red,
+    Font = Enum.Font.GothamBold,
+    TextSize = 13,
+    AutoButtonColor = false,
+}, header)
+
+corner(close, 6)
+
+--========================================================
+-- STATUS
+--========================================================
+
+local status = new("TextLabel", {
+    Position = UDim2.fromOffset(15, 54),
+    Size = UDim2.new(1, -30, 0, 22),
+    BackgroundTransparency = 1,
+    Text = "STATUS : NORMAL",
+    TextColor3 = COLORS.Gray,
+    Font = Enum.Font.GothamBold,
+    TextSize = 12,
+    TextXAlignment = Enum.TextXAlignment.Left,
 }, main)
 
-local function updateTimer()
-	local s = enabled and math.floor(time() - startTime) or 0
-	timer.Text = string.format("เวลา %02d:%02d:%02d | กันเตะ %d ครั้ง",
-		math.floor(s / 3600), math.floor(s / 60) % 60, s % 60, blocked)
+local description = new("TextLabel", {
+    Position = UDim2.fromOffset(15, 78),
+    Size = UDim2.new(1, -30, 0, 18),
+    BackgroundTransparency = 1,
+    Text = "EXTREME GRAPHICS OPTIMIZER",
+    TextColor3 = COLORS.Gray,
+    Font = Enum.Font.Gotham,
+    TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, main)
+
+--========================================================
+-- FPS DISPLAY
+--========================================================
+
+local fpsLabel = new("TextLabel", {
+    Position = UDim2.fromOffset(15, 105),
+    Size = UDim2.new(1, -30, 0, 27),
+    BackgroundTransparency = 1,
+    Text = "FPS : --",
+    TextColor3 = COLORS.Green,
+    Font = Enum.Font.GothamBold,
+    TextSize = 19,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, main)
+
+local frameTimeLabel = new("TextLabel", {
+    Position = UDim2.fromOffset(170, 108),
+    Size = UDim2.new(1, -185, 0, 23),
+    BackgroundTransparency = 1,
+    Text = "-- ms",
+    TextColor3 = COLORS.Gray,
+    Font = Enum.Font.Gotham,
+    TextSize = 11,
+    TextXAlignment = Enum.TextXAlignment.Right,
+}, main)
+
+local barBG = new("Frame", {
+    Position = UDim2.fromOffset(15, 137),
+    Size = UDim2.new(1, -30, 0, 5),
+    BackgroundColor3 = Color3.fromRGB(40, 45, 55),
+    BorderSizePixel = 0,
+}, main)
+
+corner(barBG, 5)
+
+local bar = new("Frame", {
+    Size = UDim2.fromScale(0, 1),
+    BackgroundColor3 = COLORS.Green,
+    BorderSizePixel = 0,
+}, barBG)
+
+corner(bar, 5)
+
+--========================================================
+-- STATISTICS
+--========================================================
+
+local stats = new("TextLabel", {
+    Position = UDim2.fromOffset(15, 150),
+    Size = UDim2.new(1, -30, 0, 20),
+    BackgroundTransparency = 1,
+    Text = "OPTIMIZED OBJECTS : 0",
+    TextColor3 = COLORS.Gray,
+    Font = Enum.Font.Gotham,
+    TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, main)
+
+--========================================================
+-- FPS MONITOR
+--========================================================
+
+local frameCount = 0
+local elapsed = 0
+local currentFPS = 0
+local frameTime = 0
+
+addConnection(
+    RunService.RenderStepped:Connect(function(dt)
+
+        frameCount += 1
+        elapsed += dt
+        frameTime = dt * 1000
+
+        if elapsed >= CONFIG.UpdateInterval then
+
+            currentFPS = math.floor(
+                frameCount / elapsed
+            )
+
+            fpsLabel.Text = "FPS : " .. currentFPS
+
+            frameTimeLabel.Text = string.format(
+                "%.1f ms",
+                frameTime
+            )
+
+            local color
+
+            if currentFPS >= 60 then
+                color = COLORS.Green
+            elseif currentFPS >= 30 then
+                color = COLORS.Yellow
+            else
+                color = COLORS.Red
+            end
+
+            fpsLabel.TextColor3 = color
+            bar.BackgroundColor3 = color
+
+            tween(bar, 0.2, {
+                Size = UDim2.fromScale(
+                    math.clamp(currentFPS / 120, 0, 1),
+                    1
+                )
+            })
+
+            if enabled then
+                stats.Text = "OPTIMIZED OBJECTS : "
+                    .. optimizedCount
+            else
+                stats.Text = "OPTIMIZED OBJECTS : 0"
+            end
+
+            frameCount = 0
+            elapsed = 0
+
+        end
+
+    end)
+)
+
+--========================================================
+-- BOOST BUTTON
+--========================================================
+
+local boostButton = new("TextButton", {
+    Position = UDim2.new(0.5, -120, 1, -65),
+    Size = UDim2.fromOffset(240, 42),
+    BackgroundColor3 = COLORS.Accent,
+    Text = "ACTIVATE EXTREME BOOST",
+    TextColor3 = COLORS.White,
+    Font = Enum.Font.GothamBold,
+    TextSize = 12,
+    AutoButtonColor = false,
+}, main)
+
+corner(boostButton, 8)
+
+local footer = new("TextLabel", {
+    Position = UDim2.new(0, 0, 1, -17),
+    Size = UDim2.new(1, 0, 0, 12),
+    BackgroundTransparency = 1,
+    Text = "DARK SYSTEM | PERFORMANCE V2",
+    TextColor3 = COLORS.Gray,
+    Font = Enum.Font.Gotham,
+    TextSize = 8,
+}, main)
+
+--========================================================
+-- UI UPDATE
+--========================================================
+
+local function updateUI()
+
+    if enabled then
+
+        status.Text = "STATUS : EXTREME ACTIVE"
+        status.TextColor3 = COLORS.Green
+
+        boostButton.Text = "DEACTIVATE BOOST"
+        boostButton.BackgroundColor3 = COLORS.Red
+
+    else
+
+        status.Text = "STATUS : NORMAL"
+        status.TextColor3 = COLORS.Gray
+
+        boostButton.Text = "ACTIVATE EXTREME BOOST"
+        boostButton.BackgroundColor3 = COLORS.Accent
+
+    end
+
 end
 
-local function setEnabled(state)
-	enabled = state
-	startTime = time()
-	blocked = 0
-	local color = state and ON_COLOR or OFF_COLOR
-	button.Text = state and "ปิดใช้งาน" or "เปิดใช้งาน"
-	button.BackgroundColor3 = color
-	status.Text = state and "สถานะ: ทำงานอยู่" or "สถานะ: ปิดอยู่"
-	status.TextColor3 = color
-	updateTimer()
-	pcall(function()
-		(state and onSound or offSound):Play()
-	end)
-end
+boostButton.MouseButton1Click:Connect(function()
 
--- เปิดทำงานทันที
-setEnabled(true)
+    if busy then return end
 
--- จับเวลา + ขอบสีหมุน
-table.insert(connections, RunService.RenderStepped:Connect(function(dt)
-	gradient.Rotation = (gradient.Rotation + dt * 90) % 360
-	updateTimer()
-end))
+    if enabled then
+        deactivateBoost()
+    else
+        activateBoost()
+    end
 
--- กันเตะ (Roblox ส่งสัญญาณเมื่อนิ่งประมาณ 2 นาที)
-table.insert(connections, player.Idled:Connect(function()
-	if not enabled then return end
-	local ok, err = pcall(function()
-		VirtualUser:CaptureController()
-		VirtualUser:ClickButton2(Vector2.new())
-	end)
-	if ok then
-		blocked += 1
-	else
-		status.Text = "ใช้ไม่ได้ในสภาพแวดล้อมนี้"
-		warn("Anti AFK:", err)
-	end
-end))
+    updateUI()
 
-button.MouseButton1Click:Connect(function()
-	setEnabled(not enabled)
-	btnScale.Scale = 0.88
-	tween(btnScale, 0.4, {Scale = 1}, Enum.EasingStyle.Back)
 end)
+
+--========================================================
+-- MINIMIZE / EXPAND
+--========================================================
+
+local expandedSize = UDim2.fromOffset(290, 280)
+local minimizedSize = UDim2.fromOffset(290, 43)
+
+minimize.MouseButton1Click:Connect(function()
+
+    minimized = not minimized
+
+    minimize.Text = minimized and "+" or "-"
+
+    status.Visible = not minimized
+    description.Visible = not minimized
+
+    fpsLabel.Visible = not minimized
+    frameTimeLabel.Visible = not minimized
+    barBG.Visible = not minimized
+
+    stats.Visible = not minimized
+    boostButton.Visible = not minimized
+    footer.Visible = not minimized
+
+    tween(main, 0.25, {
+        Size = minimized and minimizedSize or expandedSize
+    })
+
+end)
+
+--========================================================
+-- DRAG SYSTEM
+--========================================================
+
+local dragging = false
+local dragStart
+local startPosition
+
+header.InputBegan:Connect(function(input)
+
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+
+        dragging = true
+        dragStart = input.Position
+        startPosition = main.Position
+
+    end
+
+end)
+
+addConnection(
+    UserInputService.InputEnded:Connect(function(input)
+
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+
+            dragging = false
+
+        end
+
+    end)
+)
+
+addConnection(
+    UserInputService.InputChanged:Connect(function(input)
+
+        if not dragging then return end
+
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch then
+
+            local delta = input.Position - dragStart
+
+            main.Position = UDim2.new(
+                startPosition.X.Scale,
+                startPosition.X.Offset + delta.X,
+                startPosition.Y.Scale,
+                startPosition.Y.Offset + delta.Y
+            )
+
+        end
+
+    end)
+)
+
+--========================================================
+-- CLOSE
+--========================================================
 
 close.MouseButton1Click:Connect(function()
-	if closing then return end
-	closing = true
-	enabled = false
-	clickSound:Play()
-	tween(scale, 0.35, {Scale = 0}, Enum.EasingStyle.Back, Enum.EasingDirection.In).Completed:Wait()
-	gui:Destroy()
+
+    if busy or destroyed then return end
+
+    destroyed = true
+    enabled = false
+    scanGeneration += 1
+
+    restoreAll()
+
+    for _, connection in ipairs(connections) do
+        connection:Disconnect()
+    end
+
+    if cameraConnection then
+        cameraConnection:Disconnect()
+    end
+
+    tween(main, 0.25, {
+        Size = UDim2.fromOffset(0, 0)
+    }).Completed:Wait()
+
+    gui:Destroy()
+
 end)
 
--- ลากหน้าต่าง
-local dragging, dragStart, startPos
-local function isPress(input)
-	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
-end
-main.InputBegan:Connect(function(input)
-	if isPress(input) then
-		dragging, dragStart, startPos = true, input.Position, main.Position
-	end
-end)
-table.insert(connections, UserInputService.InputEnded:Connect(function(input)
-	if isPress(input) then dragging = false end
-end))
-table.insert(connections, UserInputService.InputChanged:Connect(function(input)
-	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		local d = input.Position - dragStart
-		main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-	end
-end))
+--========================================================
+-- INITIALIZE
+--========================================================
 
-gui.Destroying:Connect(function()
-	for _, c in ipairs(connections) do c:Disconnect() end
-end)
+startSmartOptimizer()
+updateScale()
+updateUI()
 
--- อนิเมชันเปิด UI
-tween(scale, 0.7, {Scale = 1}, Enum.EasingStyle.Back)
-tween(main, 0.7, {Position = UDim2.fromScale(0.5, 0.5)}, Enum.EasingStyle.Back)
+main.Size = UDim2.fromOffset(0, 0)
+
+tween(main, 0.4, {
+    Size = expandedSize
+})
+
