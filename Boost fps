@@ -1,9 +1,3 @@
-
---==================================================
--- DARK BOOST FPS
--- Responsive Graphics Optimizer + FPS Monitor
---==================================================
-
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -16,10 +10,6 @@ local parent = (gethui and gethui()) or player:WaitForChild("PlayerGui")
 
 local old = parent:FindFirstChild("DARK_BOOST_FPS")
 if old then old:Destroy() end
-
---==================================================
--- CONFIG
---==================================================
 
 local ACCENT = Color3.fromRGB(0, 170, 255)
 local BG = Color3.fromRGB(16, 18, 25)
@@ -36,10 +26,6 @@ local busy = false
 
 local original = {}
 local connections = {}
-
---==================================================
--- UTILITIES
---==================================================
 
 local function new(class, props, parentObject)
     local obj = Instance.new(class)
@@ -72,10 +58,6 @@ local function corner(obj, radius)
         CornerRadius = UDim.new(0, radius)
     }, obj)
 end
-
---==================================================
--- SAVE / RESTORE
---==================================================
 
 local function saveProperty(obj, property)
     original[obj] = original[obj] or {}
@@ -115,10 +97,6 @@ local function restoreAll()
     table.clear(original)
 end
 
---==================================================
--- GUI
---==================================================
-
 local gui = new("ScreenGui", {
     Name = "DARK_BOOST_FPS",
     ResetOnSpawn = false,
@@ -146,10 +124,6 @@ new("UIStroke", {
     Thickness = 1.5,
     Transparency = 0.2,
 }, main)
-
---==================================================
--- RESPONSIVE SYSTEM
---==================================================
 
 local cameraConnection
 
@@ -197,10 +171,6 @@ table.insert(connections,
     )
 )
 
---==================================================
--- HEADER
---==================================================
-
 local header = new("Frame", {
     Size = UDim2.new(1, 0, 0, 42),
     BackgroundColor3 = CARD,
@@ -246,10 +216,6 @@ local close = new("TextButton", {
 
 corner(close, 6)
 
---==================================================
--- STATUS
---==================================================
-
 local status = new("TextLabel", {
     Position = UDim2.fromOffset(15, 55),
     Size = UDim2.new(1, -30, 0, 25),
@@ -271,10 +237,6 @@ local description = new("TextLabel", {
     TextSize = 10,
     TextXAlignment = Enum.TextXAlignment.Left,
 }, main)
-
---==================================================
--- FPS COUNTER
---==================================================
 
 local fpsLabel = new("TextLabel", {
     Position = UDim2.fromOffset(15, 110),
@@ -303,10 +265,6 @@ local fpsBar = new("Frame", {
 }, fpsBarBackground)
 
 corner(fpsBar, 5)
-
---==================================================
--- FPS MONITOR
---==================================================
 
 local frames = 0
 local elapsed = 0
@@ -354,10 +312,6 @@ table.insert(connections,
     end)
 )
 
---==================================================
--- BOOST BUTTON
---==================================================
-
 local boostButton = new("TextButton", {
     Position = UDim2.new(0.5, -115, 1, -65),
     Size = UDim2.fromOffset(230, 45),
@@ -381,10 +335,6 @@ local footer = new("TextLabel", {
     TextSize = 8,
 }, main)
 
---==================================================
--- OPTIMIZATION ENGINE
---==================================================
-
 local function optimizeObject(obj)
 
     if obj:IsA("BasePart") then
@@ -392,7 +342,6 @@ local function optimizeObject(obj)
         changeProperty(obj, "CastShadow", false)
         changeProperty(obj, "Reflectance", 0)
 
-        -- ลดรายละเอียดวัสดุ
         changeProperty(
             obj,
             "Material",
@@ -444,10 +393,6 @@ local function optimizeObject(obj)
 
 end
 
---==================================================
--- TERRAIN
---==================================================
-
 local function optimizeTerrain()
 
     local terrain = Workspace:FindFirstChildOfClass("Terrain")
@@ -460,10 +405,6 @@ local function optimizeTerrain()
     changeProperty(terrain, "WaterTransparency", 1)
 
 end
-
---==================================================
--- LIGHTING
---==================================================
 
 local function optimizeLighting()
 
@@ -478,10 +419,6 @@ local function optimizeLighting()
     end
 
 end
-
---==================================================
--- BOOST CONTROL
---==================================================
 
 local function activateBoost()
 
@@ -513,10 +450,6 @@ local function deactivateBoost()
     busy = false
 
 end
-
---==================================================
--- UPDATE UI
---==================================================
 
 local function updateUI()
 
@@ -554,10 +487,6 @@ boostButton.MouseButton1Click:Connect(function()
 
 end)
 
---==================================================
--- MINIMIZE / EXPAND
---==================================================
-
 local expandedSize = UDim2.fromOffset(280, 220)
 local minimizedSize = UDim2.fromOffset(280, 42)
 
@@ -579,10 +508,6 @@ minimize.MouseButton1Click:Connect(function()
     })
 
 end)
-
---==================================================
--- DRAG SYSTEM
---==================================================
 
 local dragging = false
 local dragStart
@@ -636,10 +561,6 @@ table.insert(connections,
     end)
 )
 
---==================================================
--- CLOSE
---==================================================
-
 close.MouseButton1Click:Connect(function()
 
     if busy then return end
@@ -660,10 +581,6 @@ close.MouseButton1Click:Connect(function()
 
 end)
 
---==================================================
--- INITIALIZE
---==================================================
-
 main.Size = UDim2.fromOffset(0, 0)
 
 updateScale()
@@ -673,4 +590,3 @@ tween(main, 0.4, {
 })
 
 updateUI()
-
