@@ -1,8 +1,3 @@
---==================================================
--- DARK ANTI AFK | BILINGUAL PREMIUM UI
--- ภาษาไทย / English
---==================================================
-
 local Players = game:GetService("Players")
 local VirtualUser = game:GetService("VirtualUser")
 local UserInputService = game:GetService("UserInputService")
@@ -10,20 +5,20 @@ local UserInputService = game:GetService("UserInputService")
 local Player = Players.LocalPlayer
 local PlayerGui = Player:WaitForChild("PlayerGui")
 
--- CONFIG
-local AFK_INTERVAL = 50
+local AFK_INTERVAL = 60
+local RETRY_DELAY = 5
+local UI_NAME = "DarkAntiAFK"
 
--- STATE
 local AntiAFKEnabled = true
-local OnlineSeconds = 0
 local PreventCount = 0
 local Minimized = false
-local Destroyed = false
+local Alive = true
+local Busy = false
 local CurrentLanguage = "TH"
-
---==================================================
--- LANGUAGE DATA
---==================================================
+local StartTime = os.clock()
+local NextAction = os.clock() + AFK_INTERVAL
+local LastSuccess = 0
+local Connections = {}
 
 local Languages = {
     TH = {
@@ -32,6 +27,7 @@ local Languages = {
         StatusTitle = "สถานะระบบ",
         Active = "ระบบป้องกันกำลังทำงาน",
         Disabled = "ระบบป้องกันปิดใช้งาน",
+        Failed = "ทำงานไม่สำเร็จ กำลังลองใหม่",
         Online = "เวลาออนไลน์",
         Prevented = "ป้องกัน AFK สำเร็จ",
         Enable = "เปิดระบบป้องกัน AFK",
@@ -39,563 +35,358 @@ local Languages = {
         Reset = "รีเซ็ตสถิติ",
         Loaded = "ระบบ DARK ANTI AFK โหลดสำเร็จ!",
     },
-
     EN = {
         Title = "DARK ANTI AFK",
         Subtitle = "SESSION PROTECTION SYSTEM",
         StatusTitle = "SYSTEM STATUS",
         Active = "PROTECTION ACTIVE",
         Disabled = "PROTECTION DISABLED",
+        Failed = "ACTION FAILED, RETRYING",
         Online = "ONLINE TIME",
         Prevented = "AFK PREVENTED",
         Enable = "ENABLE ANTI AFK",
         Disable = "DISABLE ANTI AFK",
         Reset = "RESET STATISTICS",
         Loaded = "DARK ANTI AFK loaded successfully!",
-    }
+    },
 }
 
 local function GetText(Key)
     return Languages[CurrentLanguage][Key]
 end
 
---==================================================
--- CLEAN OLD UI
---==================================================
+local function Connect(Signal, Callback)
+    local Connection = Signal:Connect(Callback)
+    table.insert(Connections, Connection)
+    return Connection
+end
 
-local OldUI = PlayerGui:FindFirstChild("DarkAntiAFK")
-
+local OldUI = PlayerGui:FindFirstChild(UI_NAME)
 if OldUI then
     OldUI:Destroy()
 end
 
---==================================================
--- UI SETUP
---==================================================
+local function Create(Class, Properties, Parent)
+    local Object = Instance.new(Class)
+    for Key, Value in pairs(Properties) do
+        Object[Key] = Value
+    end
+    Object.Parent = Parent
+    return Object
+end
 
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "DarkAntiAFK"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.IgnoreGuiInset = true
-ScreenGui.Parent = PlayerGui
+local function Round(Object, Radius)
+    Create("UICorner", { CornerRadius = UDim.new(0, Radius) }, Object)
+end
 
-local Scale = Instance.new("UIScale")
-Scale.Parent = ScreenGui
+local ScreenGui = Create("ScreenGui", {
+    Name = UI_NAME,
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    DisplayOrder = 100,
+}, PlayerGui)
+
+local Main = Create("Frame", {
+    Size = UDim2.fromOffset(330, 330),
+    AnchorPoint = Vector2.new(0.5, 0),
+    Position = UDim2.new(0.5, 0, 0.5, -165),
+    BackgroundColor3 = Color3.fromRGB(12, 15, 25),
+    BorderSizePixel = 0,
+}, ScreenGui)
+Round(Main, 14)
+
+Create("UIStroke", {
+    Color = Color3.fromRGB(35, 100, 220),
+    Transparency = 0.35,
+    Thickness = 1.5,
+}, Main)
+
+local Scale = Create("UIScale", {}, Main)
+local ViewportConnection
 
 local function UpdateScale()
     local Camera = workspace.CurrentCamera
     if not Camera then return end
-
     local Viewport = Camera.ViewportSize
-
-    Scale.Scale = math.clamp(
-        math.min(Viewport.X / 900, Viewport.Y / 650),
-        0.65,
-        1
-    )
+    Scale.Scale = math.clamp(math.min(Viewport.X / 900, Viewport.Y / 650), 0.65, 1)
 end
 
-UpdateScale()
-
-if workspace.CurrentCamera then
-    workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(UpdateScale)
+local function BindCamera()
+    if ViewportConnection then
+        ViewportConnection:Disconnect()
+        ViewportConnection = nil
+    end
+    local Camera = workspace.CurrentCamera
+    if Camera then
+        ViewportConnection = Camera:GetPropertyChangedSignal("ViewportSize"):Connect(UpdateScale)
+        UpdateScale()
+    end
 end
 
-local Main = Instance.new("Frame")
-Main.Name = "Main"
-Main.Size = UDim2.fromOffset(330, 330)
-Main.Position = UDim2.new(0.5, -165, 0.5, -165)
-Main.BackgroundColor3 = Color3.fromRGB(12, 15, 25)
-Main.BorderSizePixel = 0
-Main.Parent = ScreenGui
+Connect(workspace:GetPropertyChangedSignal("CurrentCamera"), BindCamera)
+BindCamera()
 
-Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 14)
+local Header = Create("Frame", {
+    Size = UDim2.new(1, 0, 0, 55),
+    BackgroundColor3 = Color3.fromRGB(18, 25, 42),
+    BorderSizePixel = 0,
+    Active = true,
+}, Main)
+Round(Header, 14)
 
-local MainStroke = Instance.new("UIStroke")
-MainStroke.Color = Color3.fromRGB(35, 100, 220)
-MainStroke.Transparency = 0.35
-MainStroke.Thickness = 1.5
-MainStroke.Parent = Main
+local function CreateLabel(Parent, Size, Position, Color, TextSize, Font)
+    return Create("TextLabel", {
+        Size = Size,
+        Position = Position,
+        BackgroundTransparency = 1,
+        Text = "",
+        TextColor3 = Color,
+        TextSize = TextSize,
+        Font = Font or Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, Parent)
+end
 
---==================================================
--- HEADER
---==================================================
+local function CreateButton(Parent, Size, Position, Color, Text, TextSize)
+    local Button = Create("TextButton", {
+        Size = Size,
+        Position = Position,
+        BackgroundColor3 = Color,
+        Text = Text,
+        TextColor3 = Color3.new(1, 1, 1),
+        TextSize = TextSize,
+        Font = Enum.Font.GothamBold,
+    }, Parent)
+    Round(Button, 8)
+    return Button
+end
 
-local Header = Instance.new("Frame")
-Header.Size = UDim2.new(1, 0, 0, 55)
-Header.BackgroundColor3 = Color3.fromRGB(18, 25, 42)
-Header.BorderSizePixel = 0
-Header.Parent = Main
+local Title = CreateLabel(Header, UDim2.new(1, -145, 0, 28), UDim2.fromOffset(16, 7), Color3.fromRGB(235, 243, 255), 15)
+local Subtitle = CreateLabel(Header, UDim2.new(1, -145, 0, 16), UDim2.fromOffset(17, 31), Color3.fromRGB(105, 155, 230), 9, Enum.Font.GothamMedium)
 
-Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 14)
+local LanguageButton = CreateButton(Header, UDim2.fromOffset(30, 30), UDim2.new(1, -112, 0, 12), Color3.fromRGB(35, 75, 125), "TH", 11)
+local MinimizeButton = CreateButton(Header, UDim2.fromOffset(30, 30), UDim2.new(1, -75, 0, 12), Color3.fromRGB(35, 55, 85), "—", 17)
+local CloseButton = CreateButton(Header, UDim2.fromOffset(30, 30), UDim2.new(1, -38, 0, 12), Color3.fromRGB(130, 45, 55), "×", 20)
 
-local HeaderCover = Instance.new("Frame")
-HeaderCover.Size = UDim2.new(1, 0, 0, 14)
-HeaderCover.Position = UDim2.new(0, 0, 1, -14)
-HeaderCover.BackgroundColor3 = Header.BackgroundColor3
-HeaderCover.BorderSizePixel = 0
-HeaderCover.Parent = Header
+local Body = Create("Frame", {
+    Size = UDim2.new(1, 0, 1, -55),
+    Position = UDim2.fromOffset(0, 55),
+    BackgroundTransparency = 1,
+}, Main)
 
-local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -145, 0, 28)
-Title.Position = UDim2.fromOffset(16, 7)
-Title.BackgroundTransparency = 1
-Title.TextColor3 = Color3.fromRGB(235, 243, 255)
-Title.TextSize = 15
-Title.Font = Enum.Font.GothamBold
-Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.Parent = Header
+local StatusCard = Create("Frame", {
+    Size = UDim2.new(1, -28, 0, 55),
+    Position = UDim2.fromOffset(14, 13),
+    BackgroundColor3 = Color3.fromRGB(20, 30, 48),
+    BorderSizePixel = 0,
+}, Body)
+Round(StatusCard, 10)
 
-local Subtitle = Instance.new("TextLabel")
-Subtitle.Size = UDim2.new(1, -145, 0, 16)
-Subtitle.Position = UDim2.fromOffset(17, 31)
-Subtitle.BackgroundTransparency = 1
-Subtitle.TextColor3 = Color3.fromRGB(105, 155, 230)
-Subtitle.TextSize = 9
-Subtitle.Font = Enum.Font.GothamMedium
-Subtitle.TextXAlignment = Enum.TextXAlignment.Left
-Subtitle.Parent = Header
+local StatusDot = Create("Frame", {
+    Size = UDim2.fromOffset(9, 9),
+    Position = UDim2.fromOffset(14, 23),
+    BorderSizePixel = 0,
+}, StatusCard)
+Round(StatusDot, 9)
 
--- LANGUAGE BUTTON
-local LanguageButton = Instance.new("TextButton")
-LanguageButton.Size = UDim2.fromOffset(30, 30)
-LanguageButton.Position = UDim2.new(1, -112, 0, 12)
-LanguageButton.BackgroundColor3 = Color3.fromRGB(35, 75, 125)
-LanguageButton.Text = "TH"
-LanguageButton.TextColor3 = Color3.new(1, 1, 1)
-LanguageButton.TextSize = 11
-LanguageButton.Font = Enum.Font.GothamBold
-LanguageButton.Parent = Header
+local StatusTitle = CreateLabel(StatusCard, UDim2.new(0.65, 0, 0, 22), UDim2.fromOffset(32, 9), Color3.fromRGB(150, 175, 210), 10)
+local StatusText = CreateLabel(StatusCard, UDim2.new(0.8, 0, 0, 20), UDim2.fromOffset(32, 27), Color3.fromRGB(70, 225, 150), 11)
 
-Instance.new("UICorner", LanguageButton).CornerRadius = UDim.new(0, 8)
+local function CreateStatCard(Value, Position, Color)
+    local Card = Create("Frame", {
+        Size = UDim2.fromOffset(145, 75),
+        Position = Position,
+        BackgroundColor3 = Color3.fromRGB(20, 27, 42),
+        BorderSizePixel = 0,
+    }, Body)
+    Round(Card, 10)
 
--- MINIMIZE BUTTON
-local Minimize = Instance.new("TextButton")
-Minimize.Size = UDim2.fromOffset(30, 30)
-Minimize.Position = UDim2.new(1, -75, 0, 12)
-Minimize.BackgroundColor3 = Color3.fromRGB(35, 55, 85)
-Minimize.Text = "—"
-Minimize.TextColor3 = Color3.new(1, 1, 1)
-Minimize.TextSize = 17
-Minimize.Font = Enum.Font.GothamBold
-Minimize.Parent = Header
+    Create("Frame", {
+        Size = UDim2.new(0, 3, 1, -20),
+        Position = UDim2.fromOffset(0, 10),
+        BackgroundColor3 = Color,
+        BorderSizePixel = 0,
+    }, Card)
 
-Instance.new("UICorner", Minimize).CornerRadius = UDim.new(0, 8)
-
--- CLOSE BUTTON
-local Close = Instance.new("TextButton")
-Close.Size = UDim2.fromOffset(30, 30)
-Close.Position = UDim2.new(1, -38, 0, 12)
-Close.BackgroundColor3 = Color3.fromRGB(130, 45, 55)
-Close.Text = "×"
-Close.TextColor3 = Color3.new(1, 1, 1)
-Close.TextSize = 20
-Close.Font = Enum.Font.GothamBold
-Close.Parent = Header
-
-Instance.new("UICorner", Close).CornerRadius = UDim.new(0, 8)
-
---==================================================
--- STATUS CARD
---==================================================
-
-local StatusCard = Instance.new("Frame")
-StatusCard.Size = UDim2.new(1, -28, 0, 55)
-StatusCard.Position = UDim2.fromOffset(14, 68)
-StatusCard.BackgroundColor3 = Color3.fromRGB(20, 30, 48)
-StatusCard.BorderSizePixel = 0
-StatusCard.Parent = Main
-
-Instance.new("UICorner", StatusCard).CornerRadius = UDim.new(0, 10)
-
-local StatusDot = Instance.new("Frame")
-StatusDot.Size = UDim2.fromOffset(9, 9)
-StatusDot.Position = UDim2.fromOffset(14, 23)
-StatusDot.BackgroundColor3 = Color3.fromRGB(50, 220, 140)
-StatusDot.BorderSizePixel = 0
-StatusDot.Parent = StatusCard
-
-Instance.new("UICorner", StatusDot).CornerRadius = UDim.new(1, 0)
-
-local StatusTitle = Instance.new("TextLabel")
-StatusTitle.Size = UDim2.new(0.65, 0, 0, 22)
-StatusTitle.Position = UDim2.fromOffset(32, 9)
-StatusTitle.BackgroundTransparency = 1
-StatusTitle.TextColor3 = Color3.fromRGB(150, 175, 210)
-StatusTitle.TextSize = 10
-StatusTitle.Font = Enum.Font.GothamBold
-StatusTitle.TextXAlignment = Enum.TextXAlignment.Left
-StatusTitle.Parent = StatusCard
-
-local StatusText = Instance.new("TextLabel")
-StatusText.Size = UDim2.new(0.8, 0, 0, 20)
-StatusText.Position = UDim2.fromOffset(32, 27)
-StatusText.BackgroundTransparency = 1
-StatusText.TextColor3 = Color3.fromRGB(70, 225, 150)
-StatusText.TextSize = 11
-StatusText.Font = Enum.Font.GothamBold
-StatusText.TextXAlignment = Enum.TextXAlignment.Left
-StatusText.Parent = StatusCard
-
---==================================================
--- STAT CARDS
---==================================================
-
-local function CreateStatCard(Name, Value, Position, Color)
-
-    local Card = Instance.new("Frame")
-    Card.Size = UDim2.fromOffset(145, 75)
-    Card.Position = Position
-    Card.BackgroundColor3 = Color3.fromRGB(20, 27, 42)
-    Card.BorderSizePixel = 0
-    Card.Parent = Main
-
-    Instance.new("UICorner", Card).CornerRadius = UDim.new(0, 10)
-
-    local Accent = Instance.new("Frame")
-    Accent.Size = UDim2.new(0, 3, 1, -20)
-    Accent.Position = UDim2.fromOffset(0, 10)
-    Accent.BackgroundColor3 = Color
-    Accent.BorderSizePixel = 0
-    Accent.Parent = Card
-
-    local Label = Instance.new("TextLabel")
-    Label.Size = UDim2.new(1, -20, 0, 20)
-    Label.Position = UDim2.fromOffset(12, 9)
-    Label.BackgroundTransparency = 1
-    Label.Text = Name
-    Label.TextColor3 = Color3.fromRGB(145, 165, 195)
-    Label.TextSize = 10
-    Label.Font = Enum.Font.GothamBold
-    Label.TextXAlignment = Enum.TextXAlignment.Left
-    Label.Parent = Card
-
-    local Number = Instance.new("TextLabel")
-    Number.Size = UDim2.new(1, -20, 0, 34)
-    Number.Position = UDim2.fromOffset(12, 32)
-    Number.BackgroundTransparency = 1
+    local Label = CreateLabel(Card, UDim2.new(1, -20, 0, 20), UDim2.fromOffset(12, 9), Color3.fromRGB(145, 165, 195), 10)
+    local Number = CreateLabel(Card, UDim2.new(1, -20, 0, 34), UDim2.fromOffset(12, 32), Color3.fromRGB(240, 245, 255), 21)
     Number.Text = Value
-    Number.TextColor3 = Color3.fromRGB(240, 245, 255)
-    Number.TextSize = 21
-    Number.Font = Enum.Font.GothamBold
-    Number.TextXAlignment = Enum.TextXAlignment.Left
-    Number.Parent = Card
-
     return Number, Label
 end
 
-local OnlineValue, OnlineLabel = CreateStatCard(
-    "",
-    "00:00:00",
-    UDim2.fromOffset(14, 135),
-    Color3.fromRGB(50, 150, 255)
-)
+local OnlineValue, OnlineLabel = CreateStatCard("00:00:00", UDim2.fromOffset(14, 80), Color3.fromRGB(50, 150, 255))
+local PreventValue, PreventLabel = CreateStatCard("0", UDim2.fromOffset(171, 80), Color3.fromRGB(50, 220, 150))
 
-local PreventValue, PreventLabel = CreateStatCard(
-    "",
-    "0",
-    UDim2.fromOffset(171, 135),
-    Color3.fromRGB(50, 220, 150)
-)
-
---==================================================
--- CONTROL BUTTONS
---==================================================
-
-local ToggleButton = Instance.new("TextButton")
-ToggleButton.Size = UDim2.new(1, -28, 0, 43)
-ToggleButton.Position = UDim2.fromOffset(14, 224)
-ToggleButton.BackgroundColor3 = Color3.fromRGB(30, 110, 210)
-ToggleButton.TextColor3 = Color3.new(1, 1, 1)
-ToggleButton.TextSize = 12
-ToggleButton.Font = Enum.Font.GothamBold
-ToggleButton.Parent = Main
-
-Instance.new("UICorner", ToggleButton).CornerRadius = UDim.new(0, 9)
-
-local ResetButton = Instance.new("TextButton")
-ResetButton.Size = UDim2.new(1, -28, 0, 32)
-ResetButton.Position = UDim2.fromOffset(14, 276)
-ResetButton.BackgroundColor3 = Color3.fromRGB(30, 38, 55)
-ResetButton.TextColor3 = Color3.fromRGB(170, 190, 220)
-ResetButton.TextSize = 10
-ResetButton.Font = Enum.Font.GothamBold
-ResetButton.Parent = Main
-
-Instance.new("UICorner", ResetButton).CornerRadius = UDim.new(0, 8)
-
---==================================================
--- TIME FORMAT
---==================================================
+local ToggleButton = CreateButton(Body, UDim2.new(1, -28, 0, 43), UDim2.fromOffset(14, 169), Color3.fromRGB(30, 110, 210), "", 12)
+local ResetButton = CreateButton(Body, UDim2.new(1, -28, 0, 32), UDim2.fromOffset(14, 221), Color3.fromRGB(30, 38, 55), "", 10)
 
 local function FormatTime(Seconds)
-
     Seconds = math.floor(Seconds)
-
-    local Hours = math.floor(Seconds / 3600)
-    local Minutes = math.floor((Seconds % 3600) / 60)
-    local Secs = Seconds % 60
-
-    return string.format("%02d:%02d:%02d", Hours, Minutes, Secs)
+    return string.format("%02d:%02d:%02d", math.floor(Seconds / 3600), math.floor(Seconds % 3600 / 60), Seconds % 60)
 end
 
---==================================================
--- STATUS UPDATE
---==================================================
+local function ShowStatus(Key, Color)
+    StatusText.Text = GetText(Key)
+    StatusText.TextColor3 = Color
+    StatusDot.BackgroundColor3 = Color
+end
 
 local function SetStatus(Enabled)
-
     AntiAFKEnabled = Enabled
-
     if Enabled then
-
-        StatusText.Text = GetText("Active")
-        StatusText.TextColor3 = Color3.fromRGB(70, 225, 150)
-        StatusDot.BackgroundColor3 = Color3.fromRGB(50, 220, 140)
-
+        ShowStatus("Active", Color3.fromRGB(70, 225, 150))
         ToggleButton.Text = GetText("Disable")
         ToggleButton.BackgroundColor3 = Color3.fromRGB(30, 110, 210)
-
     else
-
-        StatusText.Text = GetText("Disabled")
-        StatusText.TextColor3 = Color3.fromRGB(240, 100, 100)
-        StatusDot.BackgroundColor3 = Color3.fromRGB(230, 70, 70)
-
+        ShowStatus("Disabled", Color3.fromRGB(240, 100, 100))
         ToggleButton.Text = GetText("Enable")
         ToggleButton.BackgroundColor3 = Color3.fromRGB(35, 145, 100)
-
     end
 end
-
---==================================================
--- REFRESH LANGUAGE
---==================================================
 
 local function UpdateLanguage()
-
     Title.Text = GetText("Title")
     Subtitle.Text = GetText("Subtitle")
-
     StatusTitle.Text = GetText("StatusTitle")
-
     OnlineLabel.Text = GetText("Online")
     PreventLabel.Text = GetText("Prevented")
-
     ResetButton.Text = GetText("Reset")
-
     LanguageButton.Text = CurrentLanguage
-
     SetStatus(AntiAFKEnabled)
-
 end
 
---==================================================
--- LANGUAGE SWITCH
---==================================================
-
-LanguageButton.MouseButton1Click:Connect(function()
-
-    if CurrentLanguage == "TH" then
-        CurrentLanguage = "EN"
-    else
-        CurrentLanguage = "TH"
-    end
-
-    UpdateLanguage()
-
-end)
-
---==================================================
--- ANTI AFK
---==================================================
-
-local function PreventAFK()
-
-    if not AntiAFKEnabled or Destroyed then
-        return
-    end
-
+local function SimulateInput()
     local Success = pcall(function()
+        local Camera = workspace.CurrentCamera
+        local CameraCFrame = Camera and Camera.CFrame or CFrame.new()
         VirtualUser:CaptureController()
-        VirtualUser:ClickButton2(Vector2.new(0, 0))
+        VirtualUser:Button2Down(Vector2.new(0, 0), CameraCFrame)
+        task.wait(0.1)
+        VirtualUser:Button2Up(Vector2.new(0, 0), CameraCFrame)
     end)
 
+    if not Success then
+        Success = pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new(0, 0))
+        end)
+    end
+
+    return Success
+end
+
+local function PreventAFK()
+    if not Alive or not AntiAFKEnabled or Busy then return end
+    if os.clock() - LastSuccess < RETRY_DELAY then return end
+
+    Busy = true
+    local Success = SimulateInput()
+    Busy = false
+
+    if not Alive then return end
+
     if Success then
+        LastSuccess = os.clock()
+        NextAction = LastSuccess + AFK_INTERVAL
         PreventCount += 1
         PreventValue.Text = tostring(PreventCount)
+        SetStatus(AntiAFKEnabled)
+    else
+        NextAction = os.clock() + RETRY_DELAY
+        ShowStatus("Failed", Color3.fromRGB(245, 185, 70))
     end
 end
 
---==================================================
--- BUTTON EVENTS
---==================================================
+Connect(Player.Idled, PreventAFK)
 
-ToggleButton.MouseButton1Click:Connect(function()
-    SetStatus(not AntiAFKEnabled)
+Connect(LanguageButton.Activated, function()
+    CurrentLanguage = CurrentLanguage == "TH" and "EN" or "TH"
+    UpdateLanguage()
 end)
 
-ResetButton.MouseButton1Click:Connect(function()
+Connect(ToggleButton.Activated, function()
+    SetStatus(not AntiAFKEnabled)
+    if AntiAFKEnabled then
+        NextAction = os.clock()
+    end
+end)
 
-    OnlineSeconds = 0
+Connect(ResetButton.Activated, function()
+    StartTime = os.clock()
     PreventCount = 0
-
     OnlineValue.Text = "00:00:00"
     PreventValue.Text = "0"
-
 end)
 
---==================================================
--- ONLINE TIMER
---==================================================
-
-task.spawn(function()
-
-    while not Destroyed do
-
-        task.wait(1)
-
-        OnlineSeconds += 1
-
-        OnlineValue.Text = FormatTime(OnlineSeconds)
-
-    end
-
-end)
-
---==================================================
--- AFK LOOP
---==================================================
-
-task.spawn(function()
-
-    while not Destroyed do
-
-        task.wait(AFK_INTERVAL)
-
-        if AntiAFKEnabled then
-            PreventAFK()
-        end
-
-    end
-
-end)
-
---==================================================
--- MINIMIZE / EXPAND
---==================================================
-
-Minimize.MouseButton1Click:Connect(function()
-
+Connect(MinimizeButton.Activated, function()
     Minimized = not Minimized
-
-    if Minimized then
-
-        Main.Size = UDim2.fromOffset(330, 55)
-
-        for _, Object in ipairs(Main:GetChildren()) do
-
-            if Object ~= Header
-                and Object ~= MainStroke
-                and Object:IsA("GuiObject") then
-
-                Object.Visible = false
-
-            end
-
-        end
-
-        Minimize.Text = "+"
-
-    else
-
-        Main.Size = UDim2.fromOffset(330, 330)
-
-        for _, Object in ipairs(Main:GetChildren()) do
-
-            if Object ~= Header
-                and Object ~= MainStroke
-                and Object:IsA("GuiObject") then
-
-                Object.Visible = true
-
-            end
-
-        end
-
-        Minimize.Text = "—"
-
-    end
-
+    Body.Visible = not Minimized
+    Main.Size = UDim2.fromOffset(330, Minimized and 55 or 330)
+    MinimizeButton.Text = Minimized and "+" or "—"
 end)
 
---==================================================
--- DRAG UI
---==================================================
-
-local Dragging = false
+local DragInput
 local DragStart
 local StartPosition
 
-Header.InputBegan:Connect(function(Input)
-
-    if Input.UserInputType == Enum.UserInputType.MouseButton1
-        or Input.UserInputType == Enum.UserInputType.Touch then
-
-        Dragging = true
+Connect(Header.InputBegan, function(Input)
+    if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
+        DragInput = Input
         DragStart = Input.Position
         StartPosition = Main.Position
-
     end
-
 end)
 
-UserInputService.InputChanged:Connect(function(Input)
+Connect(UserInputService.InputChanged, function(Input)
+    if not DragInput then return end
 
-    if Dragging and (
-        Input.UserInputType == Enum.UserInputType.MouseMovement
-        or Input.UserInputType == Enum.UserInputType.Touch
-    ) then
+    local IsMouse = DragInput.UserInputType == Enum.UserInputType.MouseButton1
+        and Input.UserInputType == Enum.UserInputType.MouseMovement
 
+    if IsMouse or Input == DragInput then
         local Delta = Input.Position - DragStart
-
         Main.Position = UDim2.new(
-            StartPosition.X.Scale,
-            StartPosition.X.Offset + Delta.X,
-            StartPosition.Y.Scale,
-            StartPosition.Y.Offset + Delta.Y
+            StartPosition.X.Scale, StartPosition.X.Offset + Delta.X,
+            StartPosition.Y.Scale, StartPosition.Y.Offset + Delta.Y
         )
-
     end
-
 end)
 
-UserInputService.InputEnded:Connect(function(Input)
-
-    if Input.UserInputType == Enum.UserInputType.MouseButton1
-        or Input.UserInputType == Enum.UserInputType.Touch then
-
-        Dragging = false
-
+Connect(UserInputService.InputEnded, function(Input)
+    if DragInput and (Input == DragInput or Input.UserInputType == Enum.UserInputType.MouseButton1) then
+        DragInput = nil
     end
-
 end)
 
---==================================================
--- CLOSE UI
---==================================================
+local function Cleanup()
+    if not Alive then return end
+    Alive = false
+    for _, Connection in ipairs(Connections) do
+        Connection:Disconnect()
+    end
+    table.clear(Connections)
+    if ViewportConnection then
+        ViewportConnection:Disconnect()
+        ViewportConnection = nil
+    end
+end
 
-Close.MouseButton1Click:Connect(function()
+ScreenGui.Destroying:Connect(Cleanup)
 
-    Destroyed = true
+Connect(CloseButton.Activated, function()
+    Cleanup()
     ScreenGui:Destroy()
-
 end)
 
---==================================================
--- START SYSTEM
---==================================================
+task.spawn(function()
+    while Alive do
+        OnlineValue.Text = FormatTime(os.clock() - StartTime)
+        if AntiAFKEnabled and os.clock() >= NextAction then
+            task.spawn(PreventAFK)
+        end
+        task.wait(1)
+    end
+end)
 
 UpdateLanguage()
-
 print(GetText("Loaded"))
