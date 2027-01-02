@@ -1,35 +1,76 @@
 --==================================================
--- DARK ANTI AFK | PREMIUM UI
--- ระบบป้องกัน AFK ภาษาไทย
--- Roblox Studio - LocalScript
+-- DARK ANTI AFK | BILINGUAL PREMIUM UI
+-- ภาษาไทย / English
 --==================================================
 
 local Players = game:GetService("Players")
 local VirtualUser = game:GetService("VirtualUser")
-local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local Player = Players.LocalPlayer
 local PlayerGui = Player:WaitForChild("PlayerGui")
 
--- ตั้งค่า
+-- CONFIG
 local AFK_INTERVAL = 50
 
--- ตัวแปรระบบ
+-- STATE
 local AntiAFKEnabled = true
 local OnlineSeconds = 0
 local PreventCount = 0
 local Minimized = false
 local Destroyed = false
+local CurrentLanguage = "TH"
 
--- ลบ UI เก่า
+--==================================================
+-- LANGUAGE DATA
+--==================================================
+
+local Languages = {
+    TH = {
+        Title = "ระบบป้องกัน AFK",
+        Subtitle = "ระบบป้องกันการหลุดจากเกม",
+        StatusTitle = "สถานะระบบ",
+        Active = "ระบบป้องกันกำลังทำงาน",
+        Disabled = "ระบบป้องกันปิดใช้งาน",
+        Online = "เวลาออนไลน์",
+        Prevented = "ป้องกัน AFK สำเร็จ",
+        Enable = "เปิดระบบป้องกัน AFK",
+        Disable = "ปิดระบบป้องกัน AFK",
+        Reset = "รีเซ็ตสถิติ",
+        Loaded = "ระบบ DARK ANTI AFK โหลดสำเร็จ!",
+    },
+
+    EN = {
+        Title = "DARK ANTI AFK",
+        Subtitle = "SESSION PROTECTION SYSTEM",
+        StatusTitle = "SYSTEM STATUS",
+        Active = "PROTECTION ACTIVE",
+        Disabled = "PROTECTION DISABLED",
+        Online = "ONLINE TIME",
+        Prevented = "AFK PREVENTED",
+        Enable = "ENABLE ANTI AFK",
+        Disable = "DISABLE ANTI AFK",
+        Reset = "RESET STATISTICS",
+        Loaded = "DARK ANTI AFK loaded successfully!",
+    }
+}
+
+local function GetText(Key)
+    return Languages[CurrentLanguage][Key]
+end
+
+--==================================================
+-- CLEAN OLD UI
+--==================================================
+
 local OldUI = PlayerGui:FindFirstChild("DarkAntiAFK")
+
 if OldUI then
     OldUI:Destroy()
 end
 
 --==================================================
--- ตั้งค่า UI
+-- UI SETUP
 --==================================================
 
 local ScreenGui = Instance.new("ScreenGui")
@@ -68,9 +109,7 @@ Main.BackgroundColor3 = Color3.fromRGB(12, 15, 25)
 Main.BorderSizePixel = 0
 Main.Parent = ScreenGui
 
-local MainCorner = Instance.new("UICorner")
-MainCorner.CornerRadius = UDim.new(0, 14)
-MainCorner.Parent = Main
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 14)
 
 local MainStroke = Instance.new("UIStroke")
 MainStroke.Color = Color3.fromRGB(35, 100, 220)
@@ -79,7 +118,7 @@ MainStroke.Thickness = 1.5
 MainStroke.Parent = Main
 
 --==================================================
--- ส่วนหัว UI
+-- HEADER
 --==================================================
 
 local Header = Instance.new("Frame")
@@ -88,9 +127,7 @@ Header.BackgroundColor3 = Color3.fromRGB(18, 25, 42)
 Header.BorderSizePixel = 0
 Header.Parent = Main
 
-local HeaderCorner = Instance.new("UICorner")
-HeaderCorner.CornerRadius = UDim.new(0, 14)
-HeaderCorner.Parent = Header
+Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 14)
 
 local HeaderCover = Instance.new("Frame")
 HeaderCover.Size = UDim2.new(1, 0, 0, 14)
@@ -100,28 +137,39 @@ HeaderCover.BorderSizePixel = 0
 HeaderCover.Parent = Header
 
 local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -110, 0, 28)
+Title.Size = UDim2.new(1, -145, 0, 28)
 Title.Position = UDim2.fromOffset(16, 7)
 Title.BackgroundTransparency = 1
-Title.Text = "ระบบป้องกัน AFK"
 Title.TextColor3 = Color3.fromRGB(235, 243, 255)
-Title.TextSize = 17
+Title.TextSize = 15
 Title.Font = Enum.Font.GothamBold
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.Parent = Header
 
 local Subtitle = Instance.new("TextLabel")
-Subtitle.Size = UDim2.new(1, -110, 0, 16)
+Subtitle.Size = UDim2.new(1, -145, 0, 16)
 Subtitle.Position = UDim2.fromOffset(17, 31)
 Subtitle.BackgroundTransparency = 1
-Subtitle.Text = "ระบบป้องกันการหลุดจากเกม"
 Subtitle.TextColor3 = Color3.fromRGB(105, 155, 230)
 Subtitle.TextSize = 9
 Subtitle.Font = Enum.Font.GothamMedium
 Subtitle.TextXAlignment = Enum.TextXAlignment.Left
 Subtitle.Parent = Header
 
--- ปุ่มย่อหน้าต่าง
+-- LANGUAGE BUTTON
+local LanguageButton = Instance.new("TextButton")
+LanguageButton.Size = UDim2.fromOffset(30, 30)
+LanguageButton.Position = UDim2.new(1, -112, 0, 12)
+LanguageButton.BackgroundColor3 = Color3.fromRGB(35, 75, 125)
+LanguageButton.Text = "TH"
+LanguageButton.TextColor3 = Color3.new(1, 1, 1)
+LanguageButton.TextSize = 11
+LanguageButton.Font = Enum.Font.GothamBold
+LanguageButton.Parent = Header
+
+Instance.new("UICorner", LanguageButton).CornerRadius = UDim.new(0, 8)
+
+-- MINIMIZE BUTTON
 local Minimize = Instance.new("TextButton")
 Minimize.Size = UDim2.fromOffset(30, 30)
 Minimize.Position = UDim2.new(1, -75, 0, 12)
@@ -134,7 +182,7 @@ Minimize.Parent = Header
 
 Instance.new("UICorner", Minimize).CornerRadius = UDim.new(0, 8)
 
--- ปุ่มปิด
+-- CLOSE BUTTON
 local Close = Instance.new("TextButton")
 Close.Size = UDim2.fromOffset(30, 30)
 Close.Position = UDim2.new(1, -38, 0, 12)
@@ -148,7 +196,7 @@ Close.Parent = Header
 Instance.new("UICorner", Close).CornerRadius = UDim.new(0, 8)
 
 --==================================================
--- การ์ดแสดงสถานะระบบ
+-- STATUS CARD
 --==================================================
 
 local StatusCard = Instance.new("Frame")
@@ -173,7 +221,6 @@ local StatusTitle = Instance.new("TextLabel")
 StatusTitle.Size = UDim2.new(0.65, 0, 0, 22)
 StatusTitle.Position = UDim2.fromOffset(32, 9)
 StatusTitle.BackgroundTransparency = 1
-StatusTitle.Text = "สถานะระบบ"
 StatusTitle.TextColor3 = Color3.fromRGB(150, 175, 210)
 StatusTitle.TextSize = 10
 StatusTitle.Font = Enum.Font.GothamBold
@@ -181,18 +228,17 @@ StatusTitle.TextXAlignment = Enum.TextXAlignment.Left
 StatusTitle.Parent = StatusCard
 
 local StatusText = Instance.new("TextLabel")
-StatusText.Size = UDim2.new(0.65, 0, 0, 20)
+StatusText.Size = UDim2.new(0.8, 0, 0, 20)
 StatusText.Position = UDim2.fromOffset(32, 27)
 StatusText.BackgroundTransparency = 1
-StatusText.Text = "ระบบป้องกันกำลังทำงาน"
 StatusText.TextColor3 = Color3.fromRGB(70, 225, 150)
-StatusText.TextSize = 12
+StatusText.TextSize = 11
 StatusText.Font = Enum.Font.GothamBold
 StatusText.TextXAlignment = Enum.TextXAlignment.Left
 StatusText.Parent = StatusCard
 
 --==================================================
--- การ์ดแสดงสถิติ
+-- STAT CARDS
 --==================================================
 
 local function CreateStatCard(Name, Value, Position, Color)
@@ -235,34 +281,31 @@ local function CreateStatCard(Name, Value, Position, Color)
     Number.TextXAlignment = Enum.TextXAlignment.Left
     Number.Parent = Card
 
-    return Number
+    return Number, Label
 end
 
--- เวลาออนไลน์
-local OnlineValue = CreateStatCard(
-    "เวลาออนไลน์",
+local OnlineValue, OnlineLabel = CreateStatCard(
+    "",
     "00:00:00",
     UDim2.fromOffset(14, 135),
     Color3.fromRGB(50, 150, 255)
 )
 
--- จำนวนครั้งที่ป้องกัน AFK
-local PreventValue = CreateStatCard(
-    "ป้องกัน AFK สำเร็จ",
+local PreventValue, PreventLabel = CreateStatCard(
+    "",
     "0",
     UDim2.fromOffset(171, 135),
     Color3.fromRGB(50, 220, 150)
 )
 
 --==================================================
--- ปุ่มควบคุมระบบ
+-- CONTROL BUTTONS
 --==================================================
 
 local ToggleButton = Instance.new("TextButton")
 ToggleButton.Size = UDim2.new(1, -28, 0, 43)
 ToggleButton.Position = UDim2.fromOffset(14, 224)
 ToggleButton.BackgroundColor3 = Color3.fromRGB(30, 110, 210)
-ToggleButton.Text = "ปิดระบบป้องกัน AFK"
 ToggleButton.TextColor3 = Color3.new(1, 1, 1)
 ToggleButton.TextSize = 12
 ToggleButton.Font = Enum.Font.GothamBold
@@ -270,12 +313,10 @@ ToggleButton.Parent = Main
 
 Instance.new("UICorner", ToggleButton).CornerRadius = UDim.new(0, 9)
 
--- ปุ่มรีเซ็ตสถิติ
 local ResetButton = Instance.new("TextButton")
 ResetButton.Size = UDim2.new(1, -28, 0, 32)
 ResetButton.Position = UDim2.fromOffset(14, 276)
 ResetButton.BackgroundColor3 = Color3.fromRGB(30, 38, 55)
-ResetButton.Text = "รีเซ็ตสถิติ"
 ResetButton.TextColor3 = Color3.fromRGB(170, 190, 220)
 ResetButton.TextSize = 10
 ResetButton.Font = Enum.Font.GothamBold
@@ -284,7 +325,7 @@ ResetButton.Parent = Main
 Instance.new("UICorner", ResetButton).CornerRadius = UDim.new(0, 8)
 
 --==================================================
--- ระบบแปลงเวลา
+-- TIME FORMAT
 --==================================================
 
 local function FormatTime(Seconds)
@@ -296,11 +337,10 @@ local function FormatTime(Seconds)
     local Secs = Seconds % 60
 
     return string.format("%02d:%02d:%02d", Hours, Minutes, Secs)
-
 end
 
 --==================================================
--- ระบบ ANTI AFK
+-- STATUS UPDATE
 --==================================================
 
 local function SetStatus(Enabled)
@@ -309,26 +349,66 @@ local function SetStatus(Enabled)
 
     if Enabled then
 
-        StatusText.Text = "ระบบป้องกันกำลังทำงาน"
+        StatusText.Text = GetText("Active")
         StatusText.TextColor3 = Color3.fromRGB(70, 225, 150)
-
         StatusDot.BackgroundColor3 = Color3.fromRGB(50, 220, 140)
 
-        ToggleButton.Text = "ปิดระบบป้องกัน AFK"
+        ToggleButton.Text = GetText("Disable")
         ToggleButton.BackgroundColor3 = Color3.fromRGB(30, 110, 210)
 
     else
 
-        StatusText.Text = "ระบบป้องกันปิดใช้งาน"
+        StatusText.Text = GetText("Disabled")
         StatusText.TextColor3 = Color3.fromRGB(240, 100, 100)
-
         StatusDot.BackgroundColor3 = Color3.fromRGB(230, 70, 70)
 
-        ToggleButton.Text = "เปิดระบบป้องกัน AFK"
+        ToggleButton.Text = GetText("Enable")
         ToggleButton.BackgroundColor3 = Color3.fromRGB(35, 145, 100)
 
     end
 end
+
+--==================================================
+-- REFRESH LANGUAGE
+--==================================================
+
+local function UpdateLanguage()
+
+    Title.Text = GetText("Title")
+    Subtitle.Text = GetText("Subtitle")
+
+    StatusTitle.Text = GetText("StatusTitle")
+
+    OnlineLabel.Text = GetText("Online")
+    PreventLabel.Text = GetText("Prevented")
+
+    ResetButton.Text = GetText("Reset")
+
+    LanguageButton.Text = CurrentLanguage
+
+    SetStatus(AntiAFKEnabled)
+
+end
+
+--==================================================
+-- LANGUAGE SWITCH
+--==================================================
+
+LanguageButton.MouseButton1Click:Connect(function()
+
+    if CurrentLanguage == "TH" then
+        CurrentLanguage = "EN"
+    else
+        CurrentLanguage = "TH"
+    end
+
+    UpdateLanguage()
+
+end)
+
+--==================================================
+-- ANTI AFK
+--==================================================
 
 local function PreventAFK()
 
@@ -336,30 +416,23 @@ local function PreventAFK()
         return
     end
 
-    -- ส่งคำสั่งจำลองการควบคุมผ่าน API ฝั่ง Client
     local Success = pcall(function()
-
         VirtualUser:CaptureController()
         VirtualUser:ClickButton2(Vector2.new(0, 0))
-
     end)
 
     if Success then
-
         PreventCount += 1
         PreventValue.Text = tostring(PreventCount)
-
     end
 end
 
 --==================================================
--- เชื่อมต่อปุ่มควบคุม
+-- BUTTON EVENTS
 --==================================================
 
 ToggleButton.MouseButton1Click:Connect(function()
-
     SetStatus(not AntiAFKEnabled)
-
 end)
 
 ResetButton.MouseButton1Click:Connect(function()
@@ -373,7 +446,7 @@ ResetButton.MouseButton1Click:Connect(function()
 end)
 
 --==================================================
--- ระบบจับเวลาออนไลน์
+-- ONLINE TIMER
 --==================================================
 
 task.spawn(function()
@@ -391,7 +464,7 @@ task.spawn(function()
 end)
 
 --==================================================
--- ระบบตรวจสอบ AFK
+-- AFK LOOP
 --==================================================
 
 task.spawn(function()
@@ -401,9 +474,7 @@ task.spawn(function()
         task.wait(AFK_INTERVAL)
 
         if AntiAFKEnabled then
-
             PreventAFK()
-
         end
 
     end
@@ -411,7 +482,7 @@ task.spawn(function()
 end)
 
 --==================================================
--- ระบบย่อ / ขยายหน้าต่าง
+-- MINIMIZE / EXPAND
 --==================================================
 
 Minimize.MouseButton1Click:Connect(function()
@@ -424,11 +495,11 @@ Minimize.MouseButton1Click:Connect(function()
 
         for _, Object in ipairs(Main:GetChildren()) do
 
-            if Object ~= Header and Object ~= MainCorner and Object ~= MainStroke then
+            if Object ~= Header
+                and Object ~= MainStroke
+                and Object:IsA("GuiObject") then
 
-                if Object:IsA("GuiObject") then
-                    Object.Visible = false
-                end
+                Object.Visible = false
 
             end
 
@@ -442,11 +513,11 @@ Minimize.MouseButton1Click:Connect(function()
 
         for _, Object in ipairs(Main:GetChildren()) do
 
-            if Object ~= Header and Object ~= MainCorner and Object ~= MainStroke then
+            if Object ~= Header
+                and Object ~= MainStroke
+                and Object:IsA("GuiObject") then
 
-                if Object:IsA("GuiObject") then
-                    Object.Visible = true
-                end
+                Object.Visible = true
 
             end
 
@@ -459,7 +530,7 @@ Minimize.MouseButton1Click:Connect(function()
 end)
 
 --==================================================
--- ระบบลากหน้าต่าง UI
+-- DRAG UI
 --==================================================
 
 local Dragging = false
@@ -511,7 +582,7 @@ UserInputService.InputEnded:Connect(function(Input)
 end)
 
 --==================================================
--- ระบบปิด UI
+-- CLOSE UI
 --==================================================
 
 Close.MouseButton1Click:Connect(function()
@@ -522,9 +593,9 @@ Close.MouseButton1Click:Connect(function()
 end)
 
 --==================================================
--- เริ่มต้นระบบ
+-- START SYSTEM
 --==================================================
 
-SetStatus(true)
+UpdateLanguage()
 
-print("ระบบ DARK ANTI AFK ภาษาไทย โหลดสำเร็จ!")
+print(GetText("Loaded"))
