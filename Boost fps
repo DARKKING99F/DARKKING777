@@ -23,6 +23,30 @@ local YELLOW = Color3.fromRGB(255, 190, 60)
 local enabled = false
 local minimized = false
 local busy = false
+local currentLanguage = "TH"
+
+local translations = {
+    TH = {
+        statusNormal = "สถานะ : ปกติ",
+        statusActive = "สถานะ : เปิดบูสต์แล้ว",
+        description = "ระบบปรับแต่งประสิทธิภาพกราฟิก",
+        activate = "เปิดใช้งานบูสต์",
+        deactivate = "ปิดใช้งานบูสต์",
+        footer = "DARK SYSTEM | เพิ่มประสิทธิภาพฝั่ง CLIENT",
+    },
+    EN = {
+        statusNormal = "STATUS : NORMAL",
+        statusActive = "STATUS : BOOST ACTIVE",
+        description = "Graphics performance optimizer",
+        activate = "ACTIVATE BOOST",
+        deactivate = "DEACTIVATE BOOST",
+        footer = "DARK SYSTEM | CLIENT OPTIMIZER",
+    }
+}
+
+local function text(key)
+    return translations[currentLanguage][key]
+end
 
 local original = {}
 local connections = {}
@@ -181,7 +205,7 @@ corner(header, 12)
 
 local title = new("TextLabel", {
     Position = UDim2.fromOffset(12, 0),
-    Size = UDim2.new(1, -90, 1, 0),
+    Size = UDim2.new(1, -125, 1, 0),
     BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold,
     Text = "DARK BOOST FPS",
@@ -189,6 +213,19 @@ local title = new("TextLabel", {
     TextColor3 = WHITE,
     TextXAlignment = Enum.TextXAlignment.Left,
 }, header)
+
+local languageButton = new("TextButton", {
+    Position = UDim2.new(1, -98, 0, 5),
+    Size = UDim2.fromOffset(27, 30),
+    BackgroundColor3 = Color3.fromRGB(35, 75, 115),
+    Text = "TH",
+    TextColor3 = WHITE,
+    TextSize = 11,
+    Font = Enum.Font.GothamBold,
+    AutoButtonColor = false,
+}, header)
+
+corner(languageButton, 6)
 
 local minimize = new("TextButton", {
     Position = UDim2.new(1, -65, 0, 5),
@@ -220,7 +257,7 @@ local status = new("TextLabel", {
     Position = UDim2.fromOffset(15, 55),
     Size = UDim2.new(1, -30, 0, 25),
     BackgroundTransparency = 1,
-    Text = "STATUS : NORMAL",
+    Text = "สถานะ : ปกติ",
     TextColor3 = GRAY,
     Font = Enum.Font.GothamBold,
     TextSize = 13,
@@ -231,7 +268,7 @@ local description = new("TextLabel", {
     Position = UDim2.fromOffset(15, 82),
     Size = UDim2.new(1, -30, 0, 25),
     BackgroundTransparency = 1,
-    Text = "Graphics performance optimizer",
+    Text = "ระบบปรับแต่งประสิทธิภาพกราฟิก",
     TextColor3 = GRAY,
     Font = Enum.Font.Gotham,
     TextSize = 10,
@@ -316,7 +353,7 @@ local boostButton = new("TextButton", {
     Position = UDim2.new(0.5, -115, 1, -65),
     Size = UDim2.fromOffset(230, 45),
     BackgroundColor3 = ACCENT,
-    Text = "ACTIVATE BOOST",
+    Text = "เปิดใช้งานบูสต์",
     TextColor3 = WHITE,
     Font = Enum.Font.GothamBold,
     TextSize = 14,
@@ -329,7 +366,7 @@ local footer = new("TextLabel", {
     Position = UDim2.new(0, 0, 1, -17),
     Size = UDim2.new(1, 0, 0, 12),
     BackgroundTransparency = 1,
-    Text = "DARK SYSTEM | CLIENT OPTIMIZER",
+    Text = "DARK SYSTEM | เพิ่มประสิทธิภาพฝั่ง CLIENT",
     TextColor3 = GRAY,
     Font = Enum.Font.Gotham,
     TextSize = 8,
@@ -455,23 +492,36 @@ local function updateUI()
 
     if enabled then
 
-        status.Text = "STATUS : BOOST ACTIVE"
+        status.Text = text("statusActive")
         status.TextColor3 = GREEN
 
-        boostButton.Text = "DEACTIVATE BOOST"
+        boostButton.Text = text("deactivate")
         boostButton.BackgroundColor3 = RED
 
     else
 
-        status.Text = "STATUS : NORMAL"
+        status.Text = text("statusNormal")
         status.TextColor3 = GRAY
 
-        boostButton.Text = "ACTIVATE BOOST"
+        boostButton.Text = text("activate")
         boostButton.BackgroundColor3 = ACCENT
 
     end
 
 end
+
+local function updateLanguage()
+    title.Text = "DARK BOOST FPS"
+    description.Text = text("description")
+    footer.Text = text("footer")
+    languageButton.Text = currentLanguage
+    updateUI()
+end
+
+languageButton.MouseButton1Click:Connect(function()
+    currentLanguage = currentLanguage == "TH" and "EN" or "TH"
+    updateLanguage()
+end)
 
 boostButton.MouseButton1Click:Connect(function()
 
@@ -589,4 +639,4 @@ tween(main, 0.4, {
     Size = expandedSize
 })
 
-updateUI()
+updateLanguage()
